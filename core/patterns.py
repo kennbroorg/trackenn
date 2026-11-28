@@ -189,7 +189,10 @@ def _resolve_function(dbname, blockchain, tx_hash):
 
     if not input_hex or not str(input_hex).startswith("0x") or len(input_hex) < 10:
         return None
-    data = bytes.fromhex(input_hex[2:])[4:]
+    try:
+        data = bytes.fromhex(input_hex[2:])[4:]
+    except ValueError:  # INFO: malformed stored input is not decodable; the swap stays basis "flow"
+        return None
     selector = str(method_id) if method_id else "0x" + input_hex[2:10]
 
     try:

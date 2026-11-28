@@ -225,3 +225,16 @@ def test_unreadable_database_answers_503(client, db):
     response = client.get("/patterns", params={"address": CENTRAL})
     assert response.status_code == 503
     assert response.json()["detail"] == "Investigation database could not be read"
+
+
+def test_swap_with_malformed_stored_input_falls_back_to_flow(client, db):
+    # INFO: review-4fac755a9ce83efd R3-003: non-hex input must never answer 500
+    transfer(db, "0xbadin", CENTRAL, POOL, 2500 * 10**6, USDC, symbol="USDC", decimals=6)
+    transfer(db, "0xbadin", POOL, CENTRAL, 1 * 10**18, WETH, symbol="WETH", decimals=18)
+    tx(db, "0xbadin", CENTRAL, POOL, input_hex="0x38ed1739zzzz")
+
+    response = client.get("/patterns", params={"address": CENTRAL})
+
+    assert response.status_code == 200
+    swap = response.json()["swaps"][0]
+    assert (swap["basis"], swap["function"]) == ("flow", None)
