@@ -45,6 +45,8 @@ CODES = {
     "selector_unknown": "A call selector could not be named by any available source",
     "selector_ambiguous": "Several pinned signatures fit a selector's calldata; none was chosen",
     "value_undecoded": "Some call parameters are dynamic types the decoder does not resolve",
+    "pattern_partial": "Only the queried address's own transfers are stored; a flash loan or swap"
+                        " spanning other contracts' legs can be missing",
 }
 
 

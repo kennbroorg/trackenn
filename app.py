@@ -42,6 +42,7 @@ from core import decision_log
 from core import balances
 from core import risk_flows
 from core import calls
+from core import patterns
 
 DEFAULT_FRONT_ORIGINS = ["http://127.0.0.1:4200"]
 
@@ -399,6 +400,19 @@ def get_calls(request: Request):
     scope = address or tx_hash
     decisions.persist(config['dbname'], '/calls', scope, network, result['decisions'])
     return JSONResponse({'address': address, 'hash': tx_hash, **result})
+
+
+@app.get('/patterns')
+def get_patterns(request: Request):
+    params = query_params(request)
+    require_params(params, ('address',))
+    network = parse_network(params)
+    config = get_config(request)
+    try:
+        result = patterns.get_patterns(config['dbname'], params['address'], network)
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    return JSONResponse(result)
 
 
 @app.get('/download_db')
