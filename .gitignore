@@ -55,3 +55,4 @@ documents/
 # Front: downloaded by `just front` from the release asset (kennbroorg/trackenn), no longer committed
 front/
 .front-tmp.*/
+!examples/cases/*.yaml

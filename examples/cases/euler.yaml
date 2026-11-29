@@ -1,0 +1,33 @@
+# Euler Finance (2023-03-13), odd/tasks/backend-backlog-c.md S15 (R1 minimal).
+# Seed addresses and key transactions from documents/CASOS.md / documents/EULER.md.
+name: euler-finance-2023
+description: "Euler Finance flash loan + donateToReserves() exploit, ~US$197M, 13 March 2023"
+source: documents/EULER.md
+addresses:
+  - address: "0xB2698C2D99aD2c302a95A8DB26B08D17a77cedd4"
+    role: attacker
+    label: "Exploiter 1"
+  - address: "0xb66cd966670d962C227B3EABA30a872DbFb995db"
+    role: attacker
+    label: "Exploiter 2"
+  - address: "0x5F259D0b76665c337c6104145894F4D1D2758B8c"
+    role: attacker
+    label: "MEV bot"
+  - address: "0xc66dFA84BC1B93df194bD964a41282da65D73c9a"
+    role: intermediary
+    label: "Exploiter 3"
+  - address: "0x036cec1A199234fC02f72d29e596A09440825f1c"
+    role: contract
+    label: "Orchestrator (created by Exploiter 1)"
+  - address: "0x583c21631c48d442b5c0e605d624f54a0b366c72"
+    role: contract
+    label: "Attack contract, DAI pool (created by the MEV bot)"
+transactions:
+  - hash: "0xc310a0affe2169d1f6feec1c63dbc7f7c62a887fa48795d327d4d2da2d6b111d"
+    event: "Attack (DAI pool)"
+  - hash: "0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f"
+    event: "51,000 ETH returned"
+  - hash: "0x4e6e4631f3f128d2fb0e8613e868c200da8439cb6e6367288b3569a257d63f5c"
+    event: "100 ETH to Tornado Cash"
+  - hash: "0x539c6fff0fce70e02dddd80a5534acf3df57deafbdc40f41abb20aa8f94a6d0d"
+    event: "First on-chain message from Euler"
