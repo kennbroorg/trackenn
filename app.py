@@ -44,6 +44,7 @@ from core import risk_flows
 from core import calls
 from core import patterns
 from core import cases
+from core import timeline
 
 DEFAULT_FRONT_ORIGINS = ["http://127.0.0.1:4200"]
 
@@ -463,6 +464,39 @@ def get_case(name: str, request: Request):
     if result is None:
         raise HTTPException(status_code=404, detail="Case not found")
     return JSONResponse(result)
+
+
+def _parse_kinds(params):
+    raw = params.get('kinds')
+    if raw is None:
+        return None
+    return [kind.strip() for kind in raw.split(',') if kind.strip()]
+
+
+@app.get('/cases/{name}/timeline')
+def get_case_timeline(name: str, request: Request):
+    params = query_params(request)
+    config = get_config(request)
+    kinds = _parse_kinds(params)
+    limit, offset, paginate = parse_messages_pagination(params)
+    try:
+        result = timeline.get_timeline(config['dbname'], name, kinds=kinds)
+    except timeline.InvalidKinds as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+
+    if not paginate:
+        return JSONResponse({"case": result["case"], "events": result["events"],
+                             "decisions": result["decisions"]})
+
+    items = result["events"]
+    total = len(items)
+    start = offset or 0
+    page = items[start:start + limit] if limit is not None else items[start:]
+    return JSONResponse({"total": total, "limit": limit, "offset": offset, "items": page})
 
 
 @app.get('/download_db')

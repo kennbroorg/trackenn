@@ -104,11 +104,11 @@ def _movements_by_hash(data, address, blockchain, unreadable):
     return by_hash
 
 
-def _flash_loans(tx_hash, movements):
+def flash_loans(tx_hash, movements):
     """Groups movements of one tx by (token, counterparty): a group that both received from and
     sent back to the same counterparty, with at least as much sent as received, is a flash loan
     leg pair. Returns (flash_loans, remaining) where remaining excludes those legs, so they are
-    never also counted as a swap."""
+    never also counted as a swap. Public for reuse (core/timeline.py, S16)."""
     groups = {}
     for movement in movements:
         key = (movement["token"], movement["counterparty"])
@@ -236,20 +236,20 @@ def get_patterns(dbname, address, blockchain="eth"):
     unreadable = {}
     by_hash = _movements_by_hash(data, address, blockchain, unreadable)
 
-    flash_loans, swaps = [], []
+    found_loans, swaps = [], []
     multi_transfer_hashes = 0
     for tx_hash, movements in by_hash.items():
         if len(movements) > 1:
             multi_transfer_hashes += 1
-        loans, remaining = _flash_loans(tx_hash, movements)
-        flash_loans.extend(loans)
+        loans, remaining = flash_loans(tx_hash, movements)
+        found_loans.extend(loans)
         swap = _swap(tx_hash, remaining)
         if swap:
             function = _resolve_function(dbname, blockchain, tx_hash)
             swap["function"] = function
             swap["basis"] = "function" if function else "flow"
             swaps.append(swap)
-    flash_loans.sort(key=lambda f: (f["hash"], f["token"], f["lender"]))
+    found_loans.sort(key=lambda f: (f["hash"], f["token"], f["lender"]))
     swaps.sort(key=lambda s: s["hash"])
 
     found = []
@@ -260,12 +260,12 @@ def get_patterns(dbname, address, blockchain="eth"):
         found.append(decisions.make(
             "value_unreadable", scope, "non-numeric stored value counted as 0",
             "A stored numeric field was not a number and was counted as 0", details))
-    if flash_loans or swaps or multi_transfer_hashes:
+    if found_loans or swaps or multi_transfer_hashes:
         found.append(decisions.make(
             "pattern_partial", address, "tokentx scoped to the queried address",
             "Only the queried address's own transfers are stored; a flash loan or swap spanning "
             "other contracts' legs can be missing. Download the attack contract's own history "
             "for the full picture.",
-            {"flash_loans": len(flash_loans), "swaps": len(swaps), "multi_transfer_txs": multi_transfer_hashes}))
+            {"flash_loans": len(found_loans), "swaps": len(swaps), "multi_transfer_txs": multi_transfer_hashes}))
     _persist(dbname, address, blockchain, found)
-    return {"address": address, "flash_loans": flash_loans, "swaps": swaps, "decisions": found}
+    return {"address": address, "flash_loans": found_loans, "swaps": swaps, "decisions": found}
