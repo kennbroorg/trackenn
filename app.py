@@ -43,6 +43,7 @@ from core import balances
 from core import risk_flows
 from core import calls
 from core import patterns
+from core import cases
 
 DEFAULT_FRONT_ORIGINS = ["http://127.0.0.1:4200"]
 
@@ -412,6 +413,55 @@ def get_patterns(request: Request):
         result = patterns.get_patterns(config['dbname'], params['address'], network)
     except decisions.DatabaseUnreadable:
         raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    return JSONResponse(result)
+
+
+@app.post('/cases')
+async def post_case(request: Request):
+    content_type = request.headers.get('content-type', '')
+    raw = await request.body()
+    try:
+        if 'application/yaml' in content_type:
+            body = yaml.safe_load(raw)
+        else:
+            body = json.loads(raw)
+    except (yaml.YAMLError, json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid case body") from None
+
+    try:
+        case = cases.validate_case(body)
+    except cases.CaseValidationError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+    config = get_config(request)
+    try:
+        stored = cases.store_case(config['dbname'], case)
+    except cases.CaseAlreadyExists:
+        raise HTTPException(status_code=409, detail="Case already exists") from None
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    return JSONResponse(stored, status_code=201)
+
+
+@app.get('/cases')
+def get_cases(request: Request):
+    config = get_config(request)
+    try:
+        result = cases.list_cases(config['dbname'])
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    return JSONResponse(result)
+
+
+@app.get('/cases/{name}')
+def get_case(name: str, request: Request):
+    config = get_config(request)
+    try:
+        result = cases.get_case(config['dbname'], name)
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="Case not found")
     return JSONResponse(result)
 
 
