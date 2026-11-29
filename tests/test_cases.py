@@ -283,3 +283,42 @@ def test_validate_case_defaults_network_to_eth():
     result = cases.validate_case(body)
     assert result["addresses"][0]["network"] == "eth"
     assert result["transactions"][0]["network"] == "eth"
+
+
+@pytest.mark.parametrize("field, where, value", [
+    ("description", None, ["a", "list"]),
+    ("source", None, {"a": "dict"}),
+    ("label", "addresses[0]", ["x"]),
+    ("event", "transactions[0]", {"x": 1}),
+])
+def test_non_text_optional_field_is_rejected_with_400(client, db, field, where, value):
+    # INFO: review-9415de2f512190c0 R3-001: a client input error must never become a 503
+    body = minimal_body()
+    if where is None:
+        body[field] = value
+        expected = f"Invalid {field}: expected text"
+    elif where.startswith("addresses"):
+        body["addresses"][0][field] = value
+        expected = f"Invalid {field} at {where}: expected text"
+    else:
+        body["transactions"][0][field] = value
+        expected = f"Invalid {field} at {where}: expected text"
+    assert_rejected(client, db, body, expected)
+
+
+def test_non_text_role_is_rejected_with_400(client, db):
+    body = minimal_body()
+    body["addresses"][0]["role"] = ["attacker"]
+    assert_rejected(client, db, body,
+                    "Invalid role at addresses[0]: use one of victim, attacker, intermediary, mixer, refund, contract, other")
+
+
+def test_unique_name_race_answers_409_not_503(client, db, monkeypatch):
+    # INFO: review-9415de2f512190c0 R3-002: the UNIQUE constraint is the real guard against a concurrent insert
+    assert client.post("/cases", json=minimal_body("race")).status_code == 201
+    monkeypatch.setattr(cases, "_name_exists", lambda connection, name: False)  # the other request won the race
+    before = case_table_counts(db)
+    response = client.post("/cases", json=minimal_body("race"))
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Case already exists"
+    assert case_table_counts(db) == before

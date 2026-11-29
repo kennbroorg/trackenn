@@ -63,8 +63,8 @@ def validate_case(body):
         raise CaseValidationError("Invalid case body")
 
     name = _require_str(body.get("name"), "Case name")
-    description = body.get("description")
-    source = body.get("source")
+    description = _optional_text(body.get("description"), "description")
+    source = _optional_text(body.get("source"), "source")
 
     addresses = body.get("addresses") or []
     if not isinstance(addresses, list):
@@ -81,7 +81,7 @@ def validate_case(body):
                 f"Invalid address at {where}: expected 0x followed by 40 hex characters")
         address = address.lower()
         role = entry.get("role")
-        if role not in ROLES:
+        if not isinstance(role, str) or role not in ROLES:
             raise CaseValidationError(
                 f"Invalid role at {where}: use one of {', '.join(ROLES)}")
         if address in seen:
@@ -89,7 +89,8 @@ def validate_case(body):
         seen.add(address)
         network = _validate_network(entry.get("network"), where)
         normalized_addresses.append({
-            "address": address, "role": role, "label": entry.get("label"), "network": network,
+            "address": address, "role": role, "label": _optional_text(entry.get("label"), "label", where),
+            "network": network,
         })
 
     transactions = body.get("transactions") or []
@@ -106,13 +107,26 @@ def validate_case(body):
                 f"Invalid hash at {where}: expected 0x followed by 64 hex characters")
         network = _validate_network(entry.get("network"), where)
         normalized_transactions.append({
-            "hash": tx_hash.lower(), "event": entry.get("event"), "network": network,
+            "hash": tx_hash.lower(), "event": _optional_text(entry.get("event"), "event", where),
+            "network": network,
         })
 
     return {
         "name": name, "description": description, "source": source,
         "addresses": normalized_addresses, "transactions": normalized_transactions,
     }
+
+
+def _name_exists(connection, name):
+    return connection.execute("SELECT 1 FROM t_cases WHERE name = ?", (name,)).fetchone() is not None
+
+
+def _optional_text(value, field, where=None):
+    """Optional free-text fields must be text (or absent); anything else is a client error (400)."""
+    if value is None or isinstance(value, str):
+        return value
+    location = f" at {where}" if where else ""
+    raise CaseValidationError(f"Invalid {field}{location}: expected text")
 
 
 def store_case(dbname, case):
@@ -127,9 +141,7 @@ def store_case(dbname, case):
     with closing(connection):
         try:
             create_tables(connection)
-            existing = connection.execute(
-                "SELECT 1 FROM t_cases WHERE name = ?", (case["name"],)).fetchone()
-            if existing:
+            if _name_exists(connection, case["name"]):
                 raise CaseAlreadyExists(case["name"])
             connection.execute(
                 "INSERT INTO t_cases (name, description, created_at, source) "
@@ -146,6 +158,10 @@ def store_case(dbname, case):
                 [(case["name"], t["hash"], t["event"], t["network"])
                  for t in case["transactions"]])
             connection.commit()
+        except sqlite3.IntegrityError:
+            # INFO: UNIQUE(name) is the real guard: a concurrent request may insert between check and insert
+            connection.rollback()
+            raise CaseAlreadyExists(case["name"]) from None
         except sqlite3.Error as error:
             connection.rollback()
             logger.error("Cases: could not store case %s: %s", case["name"], error)
