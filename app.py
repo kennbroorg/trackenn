@@ -410,8 +410,15 @@ def get_patterns(request: Request):
     require_params(params, ('address',))
     network = parse_network(params)
     config = get_config(request)
+    order = params.get('order', 'false').lower() == 'true'
+    max_calls = patterns.DEFAULT_MAX_CALLS
+    if params.get('max_calls'):
+        max_calls = _parse_positive_int(params['max_calls'], 'max_calls', minimum=1)
+    chainid = api_client.BSC_CHAIN_ID if network == 'bsc' else api_client.ETH_CHAIN_ID
+    key = config['bscscan'] if network == 'bsc' else config['ethscan']
     try:
-        result = patterns.get_patterns(config['dbname'], params['address'], network)
+        result = patterns.get_patterns(config['dbname'], params['address'], network, order=order,
+                                       chainid=chainid, key=key, max_calls=max_calls)
     except decisions.DatabaseUnreadable:
         raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
     return JSONResponse(result)

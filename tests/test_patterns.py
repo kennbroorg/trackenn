@@ -1,5 +1,7 @@
 """odd/tasks/backend-backlog-c.md, T16 S14 (R3): GET /patterns reports flash loans and swaps
-inside a single tx, from stored t_transfers/t_internals only."""
+inside a single tx, from stored t_transfers/t_internals only. S18 (T25) adds order=true, which
+checks a flash loan candidate's borrow/repay ordering from its receipt, via a fake explorer
+(monkeypatch core.api_client.api_get) -- no network."""
 import json
 import sqlite3
 from contextlib import closing
@@ -10,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+from core import api_client, patterns
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -303,3 +306,186 @@ def test_swap_kind_says_whether_a_token_was_minted_or_burned(client, db, legs, e
     swaps = client.get("/patterns", params={"address": CENTRAL}).json()["swaps"]
 
     assert [(s["hash"], s["kind"]) for s in swaps] == [("0xkind", expected)]
+
+
+# ---------------------------------------------------------------------------
+# S18 (T25): order=true, on-demand receipt ordering of flash loan candidates
+# ---------------------------------------------------------------------------
+
+def _topic_address(address):
+    return "0x" + address[2:].rjust(64, "0")
+
+
+def _log(log_index, token, frm, to, value):
+    return {
+        "logIndex": hex(log_index),
+        "address": token,
+        "topics": [patterns.TRANSFER_EVENT_TOPIC, _topic_address(frm), _topic_address(to)],
+        "data": hex(value),
+    }
+
+
+def receipt_response(logs):
+    class FakeResponse:
+        def json(self):
+            return {"status": "1", "message": "OK", "result": {"status": "0x1", "logs": logs}}
+    return FakeResponse()
+
+
+def fake_receipts(logs_by_hash, calls):
+    def api_get(url):
+        calls.append(url)
+        for tx_hash, logs in logs_by_hash.items():
+            if f"txhash={tx_hash}" in url:
+                return receipt_response(logs)
+        raise AssertionError(url)
+    return api_get
+
+
+def c310_receipt_logs():
+    rows = json.loads((FIXTURES / "c310_transfers.json").read_text())
+    return [_log(row["logIndex"], row["contract"], row["from"], row["to"], int(row["value"]))
+            for row in rows]
+
+
+# ---- O1: order=false never calls the explorer; response identical except ordering: unchecked ----
+
+def test_o1_order_false_makes_no_call_and_marks_every_loan_unchecked(client, db, monkeypatch):
+    load_c310_fixture(db)
+    monkeypatch.setattr(api_client, "api_get", lambda url: pytest.fail("no explorer call expected"))
+
+    without_order = client.get("/patterns", params={"address": ATTACKER}).json()
+    with_order_false = client.get("/patterns", params={"address": ATTACKER, "order": "false"}).json()
+
+    assert without_order == with_order_false
+    assert len(without_order["flash_loans"]) == 1
+    assert without_order["flash_loans"][0]["ordering"] == "unchecked"
+    assert "order" not in without_order
+
+
+# ---- O2: the real 0xc310 receipt -> the 30M DAI loan is checked and kept ----
+
+def test_o2_real_0xc310_receipt_keeps_the_checked_loan(client, db, monkeypatch):
+    load_c310_fixture(db)
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts({C310_HASH: c310_receipt_logs()}, calls))
+
+    body = client.get("/patterns", params={"address": ATTACKER, "order": "true"}).json()
+
+    assert len(body["flash_loans"]) == 1
+    loan = body["flash_loans"][0]
+    assert loan["ordering"] == "checked"
+    assert loan["borrowed"] == "30000000" and loan["repaid"] == "30027000"
+    assert len(calls) == 1
+    assert body["order"] == {"max_calls": 20, "checked": 1, "unchecked": 0}
+
+
+# ---- O3: synthetic repay-before-borrow -> flash_loan_suspect "repay before borrow" ----
+
+def test_o3_repay_before_borrow_becomes_a_suspect(client, db, monkeypatch):
+    transfer(db, "0xswapped", CENTRAL, LENDER, 1005 * 10**18, DAI, symbol="DAI", log_index=0)
+    transfer(db, "0xswapped", LENDER, CENTRAL, 1000 * 10**18, DAI, symbol="DAI", log_index=1)
+    logs = [_log(0, DAI, CENTRAL, LENDER, 1005 * 10**18), _log(1, DAI, LENDER, CENTRAL, 1000 * 10**18)]
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts({"0xswapped": logs}, calls))
+
+    body = client.get("/patterns", params={"address": CENTRAL, "order": "true"}).json()
+
+    assert body["flash_loans"] == []
+    suspects = [d for d in body["decisions"] if d["code"] == "flash_loan_suspect"]
+    assert len(suspects) == 1
+    example = suspects[0]["details"]["examples"][0]
+    assert example["hash"] == "0xswapped" and example["reason"] == "repay before borrow"
+    assert body["order"] == {"max_calls": 20, "checked": 0, "unchecked": 0}
+
+
+# ---- O4: second query served from t_tx_logs cache, zero calls ----
+
+def test_o4_second_query_served_from_cache_with_zero_calls(client, db, monkeypatch):
+    load_c310_fixture(db)
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts({C310_HASH: c310_receipt_logs()}, calls))
+
+    first = client.get("/patterns", params={"address": ATTACKER, "order": "true"}).json()
+    assert len(calls) == 1
+
+    second = client.get("/patterns", params={"address": ATTACKER, "order": "true"}).json()
+
+    assert len(calls) == 1  # no new explorer call
+    assert first["flash_loans"] == second["flash_loans"]
+    served = [d for d in second["decisions"] if d["code"] == "served_from_cache"]
+    assert len(served) == 1 and served[0]["details"]["hashes"] == [C310_HASH]
+
+
+# ---- O5: max_calls=1 with two candidates -> one checked, one unchecked + call_cap_reached ----
+
+def test_o5_max_calls_one_leaves_the_second_candidate_unchecked(client, db, monkeypatch):
+    load_c310_fixture(db)
+    transfer(db, "0xsmall", LENDER, ATTACKER, 1000 * 10**18, DAI, symbol="DAI", log_index=0)
+    transfer(db, "0xsmall", ATTACKER, LENDER, 1005 * 10**18, DAI, symbol="DAI", log_index=1)
+    small_logs = [_log(0, DAI, LENDER, ATTACKER, 1000 * 10**18), _log(1, DAI, ATTACKER, LENDER, 1005 * 10**18)]
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts(
+        {C310_HASH: c310_receipt_logs(), "0xsmall": small_logs}, calls))
+
+    body = client.get("/patterns", params={"address": ATTACKER, "order": "true", "max_calls": "1"}).json()
+
+    assert len(calls) == 1
+    assert len(body["flash_loans"]) == 2
+    orderings = sorted(loan["ordering"] for loan in body["flash_loans"])
+    assert orderings == ["checked", "unchecked"]
+    cap = [d for d in body["decisions"] if d["code"] == "call_cap_reached"]
+    assert len(cap) == 1 and cap[0]["details"]["calls"] == 1
+    assert body["order"] == {"max_calls": 1, "checked": 1, "unchecked": 1}
+
+
+# ---- O6: explorer failure -> unchecked + upstream_error, no 500, key never leaked ----
+
+def test_o6_explorer_failure_leaves_the_candidate_unchecked(client, db, monkeypatch):
+    load_c310_fixture(db)
+
+    def broken(url):
+        raise ConnectionError("https://api.etherscan.io/v2/api?apikey=SECRETKEY down")
+
+    monkeypatch.setattr(api_client, "api_get", broken)
+
+    response = client.get("/patterns", params={"address": ATTACKER, "order": "true"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["flash_loans"]) == 1
+    assert body["flash_loans"][0]["ordering"] == "unchecked"
+    upstream = [d for d in body["decisions"] if d["code"] == "upstream_error"]
+    assert len(upstream) == 1
+    assert "SECRETKEY" not in response.text
+    assert "SECRETKEY" not in upstream[0]["reason"]
+
+
+# ---- O7: row counts of investigation tables unchanged; only t_tx_logs and decisions written ----
+
+def test_o7_no_writes_to_investigation_tables(client, db, monkeypatch):
+    load_c310_fixture(db)
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts({C310_HASH: c310_receipt_logs()}, calls))
+
+    def investigation_table_counts(path):
+        with closing(sqlite3.connect(path)) as conn:
+            tables = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN "
+                "('t_decisions', 't_tx_logs')")]
+            return {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
+
+    before = investigation_table_counts(db)
+
+    client.get("/patterns", params={"address": ATTACKER, "order": "true"})
+
+    assert investigation_table_counts(db) == before
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT count(*) FROM t_tx_logs").fetchone()[0] > 0
+
+
+# ---- max_calls: invalid value -> 400 ----
+
+def test_patterns_invalid_max_calls_is_400(client, db):
+    response = client.get("/patterns", params={"address": CENTRAL, "order": "true", "max_calls": "abc"})
+    assert response.status_code == 400
