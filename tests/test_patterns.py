@@ -489,3 +489,33 @@ def test_o7_no_writes_to_investigation_tables(client, db, monkeypatch):
 def test_patterns_invalid_max_calls_is_400(client, db):
     response = client.get("/patterns", params={"address": CENTRAL, "order": "true", "max_calls": "abc"})
     assert response.status_code == 400
+
+
+def test_receipt_without_the_candidate_legs_leaves_it_unchecked_not_suspect(client, db, monkeypatch):
+    # INFO: review-1e6552211018d795 R3-001/R3-002: no matching Transfer log (native coin, other token)
+    # proves nothing about order, so the loan stays and is reported as unchecked
+    transfer(db, "0xnolegs", LENDER, CENTRAL, 1000 * 10**18, DAI, symbol="DAI", log_index=0)
+    transfer(db, "0xnolegs", CENTRAL, LENDER, 1001 * 10**18, DAI, symbol="DAI", log_index=1)
+    calls = []
+    monkeypatch.setattr(api_client, "api_get", fake_receipts({"0xnolegs": []}, calls))
+
+    body = client.get("/patterns", params={"address": CENTRAL, "order": "true"}).json()
+
+    assert [(f["hash"], f["ordering"]) for f in body["flash_loans"]] == [("0xnolegs", "unchecked")]
+    assert "flash_loan_suspect" not in [d["code"] for d in body["decisions"]]
+    assert body["order"] == {"max_calls": 20, "checked": 0, "unchecked": 1}
+
+
+@pytest.mark.parametrize("value", ["yes", "1", "ture"])
+def test_invalid_order_value_is_rejected(client, value):
+    # INFO: review R3-003: an explicit option must never be silently ignored
+    response = client.get("/patterns", params={"address": CENTRAL, "order": value})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid 'order' value: use true or false"
+
+
+def test_order_false_works_without_explorer_keys_in_config(db):
+    # INFO: review R1-order-unconditional-key: order=false must not need the explorer key at all
+    app_module.app.state.config = {"level": "INFO", "dbname": str(db)}
+    with TestClient(app_module.app) as bare:
+        assert bare.get("/patterns", params={"address": CENTRAL}).status_code == 200

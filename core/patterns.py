@@ -463,7 +463,13 @@ def _apply_ordering(candidates, address, dbname, blockchain, chainid, key, max_c
 
         borrow_index = _first_log_index(logs, lender, address, token)
         repay_index = _first_log_index(logs, address, lender, token)
-        if borrow_index is not None and repay_index is not None and borrow_index < repay_index:
+        if borrow_index is None or repay_index is None:
+            # INFO: no Transfer log for a leg (native coin, other token): the receipt proves nothing,
+            #       so the loan stays, unchecked (not a call-cap case, so not in unchecked_hashes)
+            candidate["ordering"] = "unchecked"
+            kept.append(candidate)
+            continue
+        if borrow_index < repay_index:
             candidate["ordering"] = "checked"
             kept.append(candidate)
         else:
