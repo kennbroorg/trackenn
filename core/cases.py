@@ -219,6 +219,19 @@ def _tx_stored(connection, tx_hash, blockchain):
             or _tx_in_transfers(connection, tx_hash, blockchain))
 
 
+def other_case_index(connection, name):
+    """R6: (address, network) -> [{case, role, label}] for every address loaded in a case other
+    than `name`, sorted by case name. Read-only; sqlite3.Error is for the caller."""
+    index = {}
+    rows = connection.execute(
+        "SELECT address, blockChain, case_name, role, label FROM t_case_addresses "
+        "WHERE case_name <> ? ORDER BY case_name", (name,)).fetchall()
+    for address, blockchain, case_name, role, label in rows:
+        index.setdefault((address, blockchain), []).append(
+            {"case": case_name, "role": role, "label": label})
+    return index
+
+
 def list_cases(dbname):
     """Read-only: [{name, description, addresses, transactions, downloaded}] (counts).
     A DB without the case tables answers []."""

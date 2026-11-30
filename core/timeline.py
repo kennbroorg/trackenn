@@ -12,6 +12,9 @@ judgment another endpoint already makes, reused here instead of re-implemented:
   case_transfer -- both sides of a movement are case addresses; consecutive transfers of the
                    same ordered pair and token, with no other event of that pair in between,
                    merge into one event with count/total/every hash (no amount threshold)
+  case_link     -- R6 (S19): the counterparty of a case address is an address of another loaded
+                   case (and not of this one); carries linked_cases, and the counterparty's
+                   mixer/sanctioned label kinds as risk instead of a separate risk event
   key           -- one of the case's own key transactions; merges into a derived event that
                    shares its hash, or stands alone (null timeStamp, key_tx_unstored) when
                    nothing was ever downloaded for it
@@ -47,7 +50,7 @@ ENDPOINT = "/cases/{name}/timeline"
 NATIVE_SYMBOL = {"eth": "ETH", "bsc": "BNB"}
 NATIVE_DECIMALS = 18
 KINDS = ("creation", "mixer_in", "mixer_out", "sanctioned", "flash_loan", "message",
-         "case_transfer", "key")
+         "case_transfer", "case_link", "key")
 
 
 class InvalidKinds(Exception):
@@ -155,7 +158,7 @@ def _risk_kind(kinds, direction):
     return "sanctioned"
 
 
-def _classify_movement(sender, receiver, case_addresses, labels):
+def _classify_movement(sender, receiver, case_addresses, labels, others=None):
     """One row (sender -> receiver) becomes at most one of case_transfer/risk, by priority:
     both sides being case addresses wins (case_transfer); otherwise a labelled counterparty
     of a case address makes it a risk event; anything else is not a timeline event on its own
@@ -164,6 +167,11 @@ def _classify_movement(sender, receiver, case_addresses, labels):
         return None
     if sender in case_addresses and receiver in case_addresses:
         return {"type": "case_transfer", "from": sender, "to": receiver}
+    others = others or {}
+    if sender in case_addresses and sender != receiver and receiver in others:
+        return {"type": "case_link", "address": sender, "counterparty": receiver, "direction": "out"}
+    if receiver in case_addresses and receiver != sender and sender in others:
+        return {"type": "case_link", "address": receiver, "counterparty": sender, "direction": "in"}
     if sender in case_addresses and receiver in labels:
         return {"type": "risk", "address": sender, "counterparty": receiver, "direction": "out"}
     if receiver in case_addresses and sender in labels:
@@ -177,7 +185,9 @@ def _movement_amount(row, is_native, blockchain):
     return str(row["contractAddress"]).lower(), row["tokenSymbol"], to_int(row["tokenDecimal"])
 
 
-def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable):
+def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable,
+                            others=None):
+    others = others or {}
     """case_transfer/mixer_in/mixer_out/sanctioned events from t_internals and t_transfers, and
     from t_transactions rows that are not already a creation or a message (skip_hashes holds
     those: a normal tx already classified as creation/message is not double-counted here)."""
@@ -190,7 +200,7 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
             if table == "t_transactions" and row["hash"] in skip_hashes:
                 continue
             sender, receiver = str(row["from"]).lower(), str(row["to"]).lower()
-            classification = _classify_movement(sender, receiver, case_addresses, labels)
+            classification = _classify_movement(sender, receiver, case_addresses, labels, others)
             if classification is None:
                 continue
             token, symbol, decimals = _movement_amount(row, is_native, blockchain)
@@ -206,6 +216,27 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
                     "_pair": (classification["from"], classification["to"]),
                     "_raw_amount": raw, "_decimals": decimals,
                 })
+                continue
+            verb = "Received" if classification["direction"] == "in" else "Sent"
+            preposition = "from" if classification["direction"] == "in" else "to"
+            if classification["type"] == "case_link":
+                address, counterparty = classification["address"], classification["counterparty"]
+                linked = others[counterparty]
+                case_names = ", ".join(entry["case"] for entry in linked)
+                event = {
+                    "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
+                    "kind": "case_link", "source": ["derived"],
+                    "summary": (f"{verb} {amount_text} {symbol} {preposition} {counterparty}, "
+                                f"an address of case {case_names}"),
+                    "parties": [_party(address, role_map, labels), _party(counterparty, role_map, labels)],
+                    "amount": {"token": token, "symbol": symbol, "amount": amount_text},
+                    "linked_cases": [{"case": entry["case"], "address": counterparty,
+                                      "role": entry["role"], "label": entry["label"]} for entry in linked],
+                    "_pair": None,
+                }
+                if counterparty in labels:
+                    event["risk"] = sorted(labels[counterparty]["kinds"])
+                events.append(event)
                 continue
             info = labels[classification["counterparty"]]
             kind = _risk_kind(info["kinds"], classification["direction"])
@@ -459,6 +490,8 @@ def _public_event(event):
         "addresses": event["parties"],
         "amount": event["amount"],
         **({"count": event["count"]} if "count" in event else {}),
+        **({"linked_cases": event["linked_cases"]} if "linked_cases" in event else {}),
+        **({"risk": event["risk"]} if "risk" in event else {}),
     }
 
 
@@ -507,6 +540,7 @@ def get_timeline(dbname, name, kinds=None):
             # INFO: R2-dead-parameter: labels are loaded once per network here and reused by
             # _key_events below (kept per network, never merged/overwritten across networks)
             labels_by_network = {}
+            other_index = cases.other_case_index(connection, name)
             for blockchain, addresses in by_network.items():
                 case_addresses = set(addresses)
                 data = _read_network(connection, blockchain, case_addresses)
@@ -519,7 +553,9 @@ def get_timeline(dbname, name, kinds=None):
                 events.extend(creation_events)
                 events.extend(message_events)
                 events.extend(_derive_movement_events(
-                    data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable))
+                    data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable,
+                    {address: entries for (address, network), entries in other_index.items()
+                     if network == blockchain}))
                 loans = _derive_flash_loan_events(data, case_addresses, role_map, labels, blockchain)
                 timestamps = _timestamps_by_hash(data)
                 for loan in loans:

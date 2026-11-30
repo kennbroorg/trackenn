@@ -49,6 +49,7 @@ CODES = {
                         " spanning other contracts' legs can be missing",
     "flash_loan_suspect": "A borrow-and-repay shape with an implausible fee was not reported as a flash loan",
     "timeline_partial": "Some case addresses were never downloaded; their events can be missing",
+    "links_partial": "Some case addresses were never downloaded; their links to other cases can be missing",
     "key_tx_unstored": "A case key transaction has no stored data; only its recorded event is shown",
 }
 
