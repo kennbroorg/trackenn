@@ -1,0 +1,31 @@
+# Harmony Horizon Bridge (2022-06-24), odd/tasks/backend-backlog-c.md S17 (R23).
+# Bridge contract addresses from local labels (data/etherscanCombinedAllLabels.json).
+# Exploiter EOAs from Elliptic's "Addresses Involved in Initial Exploit" list
+# (hub.elliptic.co Harmony Horizon Bridge Hack P1 briefing note); their inflow/outflow
+# token totals per the Etherscan V2 API match Elliptic's own stolen-asset table exactly
+# (documents/CASOS.md). The OFAC Lazarus entry in our local list
+# (0x08723392ed15743cc38513c4925f5e6be5c17243) is NOT tied to Harmony by any source found
+# and was dropped per S17's verify-or-drop rule.
+name: harmony-horizon-2022
+description: "Harmony Horizon Bridge multisig compromise (Lazarus Group per the FBI), ~US$100M, 24 June 2022"
+source: documents/CASOS.md
+addresses:
+  - address: "0xf9fb1c508Ff49F78B60d3A96dEA99Fa5D7f3A8a6"
+    role: contract
+    label: "Harmony: ETH Bridge"
+  - address: "0x0d043128146654C7683Fbf30ac98D7B2285DeD00"
+    role: attacker
+    label: "Horizon Bridge Exploiter (Etherscan label; Elliptic initial-exploit list)"
+  - address: "0x58F4BACcb411ACef70A5f6DD174Af7854fc48Fa9"
+    role: attacker
+    label: "Exploiter, USDC/BUSD/WETH leg (Elliptic initial-exploit list)"
+  - address: "0x9E91ae672E7f7330Fc6B9bAb9C259BD94Cd08715"
+    role: attacker
+    label: "Exploiter, WBTC/USDT/DAI/FRAX/SUSHI/FXS/AAG leg (Elliptic initial-exploit list)"
+transactions:
+  - hash: "0x11c3d56721ef320590826980c45b981108e1fb519e2b3ff04522502b8b3450ca"
+    event: "20,000,000 USDC drained to the USDC/BUSD/WETH exploiter leg"
+  - hash: "0x1af42b28cd71b6c0c1dcd668aaa1ef8b9cacfa642fac1addca235c9e514d3aef"
+    event: "5,530,000 BUSD drained to the USDC/BUSD/WETH exploiter leg"
+  - hash: "0x5709f57c087d11e2bac04277968118da80304989506c0aa9cb4451288f127096"
+    event: "44,619,999 AAG drained to the other exploiter leg"
