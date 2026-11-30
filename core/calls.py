@@ -522,12 +522,18 @@ def _calldata(input_hex):
         return b""
 
 
-def _classify(row):
-    if not row["to"]:
+def classify_kind(to, input_hex):
+    """Public for reuse (core/timeline.py, S16): "creation" (no `to`), "message" (readable
+    text, same rule as /messages) or "call"."""
+    if not to:
         return "creation"
-    if decode_message(row["input"]) is not None:
+    if decode_message(input_hex) is not None:
         return "message"
     return "call"
+
+
+def _classify(row):
+    return classify_kind(row["to"], row["input"])
 
 
 # ---------------------------------------------------------------------------

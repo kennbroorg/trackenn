@@ -47,6 +47,8 @@ CODES = {
     "value_undecoded": "Some call parameters are dynamic types the decoder does not resolve",
     "pattern_partial": "Only the queried address's own transfers are stored; a flash loan or swap"
                         " spanning other contracts' legs can be missing",
+    "timeline_partial": "Some case addresses were never downloaded; their events can be missing",
+    "key_tx_unstored": "A case key transaction has no stored data; only its recorded event is shown",
 }
 
 
