@@ -1,0 +1,19 @@
+# AnubisDAO (2021-10-28/29), odd/tasks/backend-backlog-c.md S17 (R23).
+# Both addresses carry Etherscan's own public labels ("AnubisDAO Liquidity Rug 1/2",
+# confirmed by fetching the pages directly; not present in our local labels file) and
+# the withdrawal/transfer are confirmed on-chain with the Etherscan V2 API (documents/CASOS.md).
+name: anubisdao-rug-2021
+description: "AnubisDAO liquidity rug pull, ~13,556 ETH (~US$60M at the time), 28-29 October 2021"
+source: documents/CASOS.md
+addresses:
+  - address: "0x872254d530Ae8983628cb1EAafc51f78D78c86D9"
+    role: attacker
+    label: "AnubisDAO Liquidity Rug 1 (Etherscan label)"
+  - address: "0x9fc53c75046900D1f58209F50F534852AE9f912A"
+    role: attacker
+    label: "AnubisDAO Liquidity Rug 2 (Etherscan label)"
+transactions:
+  - hash: "0x551890a877c57cf19ddcb312c0a9962029225373daf2815f3720b723bd79b7b0"
+    event: "13,556.37 WETH withdrawn from the Balancer liquidity pool"
+  - hash: "0x96756028f67fb4a5b49f0b7bc08e8c4173c388de1a7da9debb8f3033a1777fce"
+    event: "13,556.37 WETH moved from Liquidity Rug 1 to Liquidity Rug 2"

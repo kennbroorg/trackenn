@@ -1,0 +1,24 @@
+# Permit phishing drainer theft (2024-06-23), odd/tasks/backend-backlog-c.md S17 (R23).
+# Victim, attacker and tx hashes from a ScamSniffer tweet archived by web3isgoinggreat.com
+# (Molly White's public incident log), confirmed on-chain with the Etherscan V2 API: the
+# receipts show Transfer/Approval logs from the victim to the attacker matching the claim
+# (documents/CASOS.md). The attacker address also carries Etherscan's own "Fake_Phishing"
+# label, found independently of the source above.
+name: permit-drainer-2024
+description: "Permit/Permit2 phishing theft of ~US$11M in Aave aEthMKR and Pendle PT-sUSDE tokens, 23 June 2024"
+source: documents/CASOS.md
+addresses:
+  - address: "0xfb94d3404c1d3d9d6f08f79e58041d5ea95accfA"
+    role: victim
+    label: "Phishing victim (ScamSniffer / web3isgoinggreat.com)"
+  - address: "0x739772254924a57428272F429BD55f30EB36bb96"
+    role: attacker
+    label: "Drainer wallet (Etherscan: Fake_Phishing638710)"
+  - address: "0x8a458A9dc9048e005d22849F470891b840296619"
+    role: contract
+    label: "Aave aEthMKR token (aToken proxy)"
+transactions:
+  - hash: "0x8d0360632bc385171e20c12aa3152933bb041402bb3e06ab29136985a4745e57"
+    event: "aEthMKR drained via permit to the attacker"
+  - hash: "0x3390e8cd178db1dbe8998b14714bf92d2c896eb2396a7967a3984bbb82c19e6d"
+    event: "Pendle PT-sUSDE-25JUL2024 drained via permit to the attacker"

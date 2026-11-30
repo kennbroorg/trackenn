@@ -1,0 +1,29 @@
+# Nomad Bridge (2022-08-01), odd/tasks/backend-backlog-c.md S17 (R23).
+# Seed addresses verified against local labels (data/etherscanCombinedAllLabels.json),
+# a public source (rekt.news) and the Etherscan V2 API (see documents/CASOS.md).
+name: nomad-bridge-2022
+description: "Nomad Bridge replica-contract exploit copied by hundreds of addresses, ~US$190M, 1 August 2022"
+source: documents/CASOS.md
+addresses:
+  - address: "0x2d6775C1673d4ce55e1f827A0D53e62C43d1F304"
+    role: contract
+    label: "Nomad: Bridge"
+  - address: "0x88a69B4E698A4B090DF6CF5Bd7B2D47325Ad30A3"
+    role: contract
+    label: "Nomad: ERC20 Bridge"
+  - address: "0x56D8B635A7C88Fd1104D23d632AF40c1C3Aac4e3"
+    role: attacker
+    label: "Exploiter, largest drain (~US$47M, rekt.news)"
+  - address: "0xBF293D5138a2a1BA407B43672643434C43827179"
+    role: attacker
+    label: "Exploiter, second largest drain (~US$40M, rekt.news)"
+  - address: "0xB5C55f76f90Cc528B2609109Ca14d8d84593590E"
+    role: attacker
+    label: "Exploiter, third largest drain (~US$8M, rekt.news)"
+transactions:
+  - hash: "0xb1fe26cc8892f58eb468f5208baaf38bac422b5752cca0b9c8a871855d63ae28"
+    event: "Original exploit tx, copied by the following drainers (rekt.news)"
+  - hash: "0xef73e48c1be5f0254125db589e60b2854b90f98d369c9cf2aae49ba7d51f6257"
+    event: "3 WBTC drained to the second-largest exploiter"
+  - hash: "0xe7fd692fcfae783149b695fc908c865669cc2be808ab47faabfe672eb014158c"
+    event: "200 WETH drained to the largest exploiter"
