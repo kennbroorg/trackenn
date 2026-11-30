@@ -16,6 +16,16 @@ data/functionSignatures.json table filtered by calldata shape -- the same source
 core.calls, minus the network fetch, since a live getabi call does not belong in a read-only
 pattern report. `basis` is "function" when a name was resolved this way, "flow" when the swap is
 reported purely from the token movements with no resolved name.
+
+ordering (S18, odd/tasks/backend-backlog-c.md T25): t_transfers carries no logIndex, so a flash
+loan candidate's borrow/repay order cannot be judged from stored data alone (L79). With order=True
+each candidate's tx gets its ERC-20 Transfer logs from eth_getTransactionReceipt -- cached in
+t_tx_logs, fetched at most once per tx, never written by collection -- and a candidate is kept
+only when the borrow leg (counterparty -> address) has a lower logIndex than the repay leg
+(address -> counterparty); otherwise it moves out of flash_loans into the flash_loan_suspect
+decision, reason "repay before borrow". order=False (default) never calls the explorer and every
+candidate carries ordering: "unchecked"; so does a candidate whose receipt could not be obtained
+(call cap, explorer error) or whose token is the native coin (no ERC-20 log exists for it).
 """
 import json
 import logging
@@ -23,7 +33,7 @@ import sqlite3
 from contextlib import closing
 from decimal import Decimal
 
-from core import calls, decisions
+from core import api_client, calls, decisions
 from core.balances import to_int, to_units, track_unreadable
 
 logger = logging.getLogger(__name__)
@@ -32,6 +42,12 @@ ENDPOINT = "/patterns"
 NATIVE_SYMBOL = {"eth": "ETH", "bsc": "BNB"}
 NATIVE_DECIMALS = 18
 EXAMPLE_HASHES = 5
+
+# S18: per-query receipt call budget, same defaults as /calls and /created-contracts
+DEFAULT_MAX_CALLS = 20
+MAX_CALLS_CEILING = 200
+
+TRANSFER_EVENT_TOPIC = "0x" + calls.keccak256(b"Transfer(address,address,uint256)").hex()
 
 _signatures_cache = None
 
@@ -157,6 +173,19 @@ def classify_round_trips(tx_hash, movements):
     return found, suspects, remaining
 
 
+def _swap_kind(minted, burned):
+    """Generic, protocol-free reading of an exchange (L78): a token minted to the address (from 0x0)
+    is a receipt for a deposit, a token burned by it (to 0x0) is redeemed in a withdrawal, both is a
+    conversion between receipt tokens; otherwise it is a market swap."""
+    if minted and burned:
+        return "convert"
+    if minted:
+        return "deposit"
+    if burned:
+        return "withdraw"
+    return "swap"
+
+
 def _swap(tx_hash, movements):
     sent, received = {}, {}
     for movement in movements:
@@ -176,8 +205,11 @@ def _swap(tx_hash, movements):
     if not (sent_tokens - received_tokens) or not (received_tokens - sent_tokens):
         return None  # no token sent that was not also received back, or vice versa: not T1 -> T2
 
+    minted = any(entry["from"] == ZERO_ADDRESS for entry in received.values())
+    burned = any(entry["to"] == ZERO_ADDRESS for entry in sent.values())
     return {
         "hash": tx_hash,
+        "kind": _swap_kind(minted, burned),
         "sent": [{"token": e["token"], "symbol": e["symbol"], "amount": to_units(e["amount"], e["decimals"]),
                   "to": e["to"]} for e in sorted(sent.values(), key=lambda e: (e["token"], e["to"]))],
         "received": [{"token": e["token"], "symbol": e["symbol"], "amount": to_units(e["amount"], e["decimals"]),
@@ -253,7 +285,208 @@ def _persist(dbname, address, blockchain, found):
         logger.error("Patterns: could not persist %d decisions for %s: %s", len(found), address, error)
 
 
-def get_patterns(dbname, address, blockchain="eth"):
+# ---------------------------------------------------------------------------
+# S18: on-demand receipt ordering for flash loan candidates (t_tx_logs cache)
+# ---------------------------------------------------------------------------
+
+class CallBudget:
+    """Same shape as core.calls.CallBudget/core.created_contracts.CallBudget: counts receipt
+    downloads in one query, clamped to [1, MAX_CALLS_CEILING]."""
+
+    def __init__(self, max_calls):
+        self.max_calls = max(1, min(MAX_CALLS_CEILING, max_calls))
+        self.calls = 0
+
+    def available(self):
+        return self.calls < self.max_calls
+
+    def spend(self):
+        self.calls += 1
+
+
+class UpstreamError(Exception):
+    """eth_getTransactionReceipt failed; the candidate stays unchecked (no 500, S18)."""
+
+
+class BudgetExhausted(Exception):
+    """The per-query receipt call budget ran out; the candidate stays unchecked."""
+
+
+def fetch_transfer_logs(chainid, key, tx_hash):
+    """ERC-20 Transfer logs of tx_hash via eth_getTransactionReceipt (Etherscan's `proxy`
+    module), as [{logIndex, token, from, to, value}]. Raises UpstreamError on any transport or
+    protocol failure, redacted so the API key never reaches a decision reason (same pattern as
+    core.calls.fetch_abi / core.balances._chain_value)."""
+    url = api_client.explorer_url(
+        chainid, module="proxy", action="eth_getTransactionReceipt", txhash=tx_hash, apikey=key)
+    try:
+        response = api_client.api_get(url)
+        payload = response.json()
+    except Exception as error:
+        raise UpstreamError(api_client.redact(error)) from None
+    result = payload.get("result")
+    if not result:
+        raise UpstreamError(api_client.redact(str(payload.get("error") or "empty receipt")))
+    logs = []
+    for log in result.get("logs", []):
+        topics = log.get("topics") or []
+        if not topics or topics[0].lower() != TRANSFER_EVENT_TOPIC or len(topics) < 3:
+            continue
+        logs.append({
+            "logIndex": int(log["logIndex"], 16),
+            "token": str(log["address"]).lower(),
+            "from": ("0x" + topics[1][-40:]).lower(),
+            "to": ("0x" + topics[2][-40:]).lower(),
+            "value": str(int(log.get("data", "0x0"), 16)),
+        })
+    return logs
+
+
+class TxLogsCache:
+    """Per-tx cache of ERC-20 Transfer logs (t_tx_logs), created idempotently like
+    t_abi_cache/t_created_contracts_cache. A tx is fetched via eth_getTransactionReceipt at most
+    once ever: once cached (even an empty result), it is never re-fetched. Never written by
+    collection -- only this module populates it, on demand."""
+
+    def __init__(self, dbname):
+        self.dbname = dbname
+        self.cache_error = None
+        self.served = []
+
+    def _connect(self):
+        connection = sqlite3.connect(f"file:{self.dbname}?mode=rw", uri=True)
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS t_tx_logs (blockChain text, hash text, logIndex integer, "
+            "token text, `from` text, `to` text, value text, UNIQUE(blockChain, hash, logIndex))")
+        return connection
+
+    def read(self, blockchain, tx_hash):
+        """The cached logs for tx_hash, or None when not cached yet. A cached, empty result (a tx
+        with no ERC-20 transfers) is [] -- distinct from None (the -1 marker row is filtered out)."""
+        if self.dbname is None or self.cache_error:
+            return None
+        try:
+            with closing(self._connect()) as connection:
+                rows = connection.execute(
+                    "SELECT logIndex, token, `from`, `to`, value FROM t_tx_logs "
+                    "WHERE blockChain = ? AND hash = ?", (blockchain, tx_hash)).fetchall()
+        except sqlite3.Error as error:
+            self.cache_error = str(error)
+            return None
+        if not rows:
+            return None
+        self.served.append(tx_hash)
+        return [{"logIndex": r[0], "token": r[1], "from": r[2], "to": r[3], "value": r[4]} for r in rows
+                if r[0] != -1]
+
+    def write(self, blockchain, tx_hash, logs):
+        if self.dbname is None or self.cache_error:
+            return
+        try:
+            with closing(self._connect()) as connection:
+                connection.executemany(
+                    "INSERT OR IGNORE INTO t_tx_logs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(blockchain, tx_hash, log["logIndex"], log["token"], log["from"], log["to"], log["value"])
+                     for log in logs])
+                if not logs:
+                    # INFO: a marker row for a tx with no ERC-20 transfers, so read() can tell
+                    # "not cached yet" from "cached, nothing found" without a second column
+                    connection.execute(
+                        "INSERT OR IGNORE INTO t_tx_logs VALUES (?, ?, -1, '', '', '', '')",
+                        (blockchain, tx_hash))
+                connection.commit()
+        except sqlite3.Error as error:
+            self.cache_error = str(error)
+
+    def resolve(self, blockchain, tx_hash, chainid, key, budget, fetcher=None):
+        """The Transfer logs for tx_hash, from cache or a fresh receipt call. Raises
+        BudgetExhausted or UpstreamError when neither cached nor fetchable; the caller leaves
+        the candidate unchecked on either."""
+        fetcher = fetcher or fetch_transfer_logs
+        cached = self.read(blockchain, tx_hash)
+        if cached is not None:
+            return cached
+        if not budget.available():
+            raise BudgetExhausted(tx_hash)
+        logs = fetcher(chainid, key, tx_hash)
+        budget.spend()
+        self.write(blockchain, tx_hash, logs)
+        return logs
+
+    def decisions(self):
+        found = []
+        if self.cache_error:
+            found.append(decisions.make("cache_unavailable", None, "t_tx_logs", self.cache_error))
+        if self.served:
+            found.append(decisions.make(
+                "served_from_cache", None, "receipt already cached",
+                f"{len(self.served)} transactions answered from the receipt log cache; no "
+                "eth_getTransactionReceipt call made", {"hashes": sorted(set(self.served))}))
+        return found
+
+
+def _first_log_index(logs, frm, to, token):
+    indexes = [log["logIndex"] for log in logs
+               if log["token"] == token and log["from"] == frm and log["to"] == to]
+    return min(indexes) if indexes else None
+
+
+def _apply_ordering(candidates, address, dbname, blockchain, chainid, key, max_calls):
+    """Splits candidates (found_loans for the queried address) into (kept, suspects,
+    found_decisions, applied_max_calls): a candidate whose receipt shows the borrow leg
+    (counterparty -> address) before the repay leg (address -> counterparty) stays a flash loan
+    ("ordering": "checked"); otherwise it becomes a flash_loan_suspect example, reason "repay
+    before borrow". A candidate whose receipt could not be checked (call cap, explorer error)
+    stays a flash loan but "ordering": "unchecked"."""
+    cache = TxLogsCache(dbname)
+    budget = CallBudget(max_calls)
+    kept, suspects = [], []
+    unchecked_hashes = []
+    found_decisions = []
+
+    for candidate in candidates:
+        candidate = dict(candidate)
+        tx_hash, token, lender = candidate["hash"], candidate["token"], candidate["lender"]
+        try:
+            logs = cache.resolve(blockchain, tx_hash, chainid, key, budget)
+        except BudgetExhausted:
+            candidate["ordering"] = "unchecked"
+            unchecked_hashes.append(tx_hash)
+            kept.append(candidate)
+            continue
+        except UpstreamError as error:
+            candidate["ordering"] = "unchecked"
+            found_decisions.append(decisions.make(
+                "upstream_error", tx_hash, "eth_getTransactionReceipt", str(error), {"hash": tx_hash}))
+            kept.append(candidate)
+            continue
+
+        borrow_index = _first_log_index(logs, lender, address, token)
+        repay_index = _first_log_index(logs, address, lender, token)
+        if borrow_index is None or repay_index is None:
+            # INFO: no Transfer log for a leg (native coin, other token): the receipt proves nothing,
+            #       so the loan stays, unchecked (not a call-cap case, so not in unchecked_hashes)
+            candidate["ordering"] = "unchecked"
+            kept.append(candidate)
+            continue
+        if borrow_index < repay_index:
+            candidate["ordering"] = "checked"
+            kept.append(candidate)
+        else:
+            suspects.append({"hash": tx_hash, "token": token, "lender": lender, "fee_pct": candidate["fee_pct"],
+                             "reason": "repay before borrow"})
+
+    if unchecked_hashes:
+        found_decisions.append(decisions.make(
+            "call_cap_reached", address, f"max_calls={budget.max_calls}",
+            "The receipt call budget ran out; some flash loan candidates were not ordering-checked",
+            {"hashes": sorted(set(unchecked_hashes)), "calls": budget.calls}))
+    found_decisions.extend(cache.decisions())
+    return kept, suspects, found_decisions, budget.max_calls
+
+
+def get_patterns(dbname, address, blockchain="eth", order=False, chainid=None, key=None,
+                 max_calls=DEFAULT_MAX_CALLS):
     address = address.lower()
     data = _read(dbname, address, blockchain)
     unreadable = {}
@@ -276,6 +509,19 @@ def get_patterns(dbname, address, blockchain="eth"):
     found_loans.sort(key=lambda f: (f["hash"], f["token"], f["lender"]))
     swaps.sort(key=lambda s: s["hash"])
 
+    # S18: order=True checks each candidate's receipt; order=False never calls the explorer and
+    # every candidate stays unchecked.
+    order_decisions = []
+    applied_max_calls = max(1, min(max_calls, MAX_CALLS_CEILING))
+    if order and found_loans:
+        found_loans, ordering_suspects, order_decisions, applied_max_calls = _apply_ordering(
+            found_loans, address, dbname, blockchain, chainid, key, max_calls)
+        suspects.extend(ordering_suspects)
+        found_loans.sort(key=lambda f: (f["hash"], f["token"], f["lender"]))
+    else:
+        for loan in found_loans:
+            loan["ordering"] = "unchecked"
+
     found = []
     for scope in sorted(unreadable):
         entry = unreadable[scope]
@@ -289,8 +535,10 @@ def get_patterns(dbname, address, blockchain="eth"):
         found.append(decisions.make(
             "flash_loan_suspect", address, f"round trip fee above {MAX_FLASH_LOAN_FEE_PCT}%",
             "A borrow-and-repay shape with an implausible fee was not reported as a flash loan: it is "
-            "more likely a vault mint/burn or a deposit/withdraw",
+            "more likely a vault mint/burn or a deposit/withdraw, or a receipt showed the repay leg "
+            "before the borrow leg",
             {"count": len(suspects), "max_fee_pct": MAX_FLASH_LOAN_FEE_PCT, "examples": suspects[:5]}))
+    found.extend(order_decisions)
     if found_loans or swaps or multi_transfer_hashes:
         found.append(decisions.make(
             "pattern_partial", address, "tokentx scoped to the queried address",
@@ -299,4 +547,9 @@ def get_patterns(dbname, address, blockchain="eth"):
             "for the full picture.",
             {"flash_loans": len(found_loans), "swaps": len(swaps), "multi_transfer_txs": multi_transfer_hashes}))
     _persist(dbname, address, blockchain, found)
-    return {"address": address, "flash_loans": found_loans, "swaps": swaps, "decisions": found}
+    result = {"address": address, "flash_loans": found_loans, "swaps": swaps, "decisions": found}
+    if order:
+        checked = sum(1 for loan in found_loans if loan["ordering"] == "checked")
+        result["order"] = {"max_calls": applied_max_calls, "checked": checked,
+                           "unchecked": len(found_loans) - checked}
+    return result
