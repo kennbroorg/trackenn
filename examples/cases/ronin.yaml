@@ -1,0 +1,32 @@
+# Ronin Bridge (2022-03-23), odd/tasks/backend-backlog-c.md S19 (R6 validation).
+# Main exploiter address from documents/CASOS.md; the other seven are the addresses OFAC
+# lists under the same SDN entry (LAZARUS GROUP) in data/ofacSdnCryptoAddresses.json.
+name: ronin-bridge-2022
+description: "Ronin Bridge validator compromise, 173,600 ETH and 25.5M USDC, 23 March 2022 (attributed to Lazarus)"
+source: documents/CASOS.md
+addresses:
+  - address: "0x098b716b8aaf21512996dc57eb0615e2383e2f96"
+    role: attacker
+    label: "Ronin Bridge Exploiter"
+  - address: "0x08723392ed15743cc38513c4925f5e6be5c17243"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0x35fb6f6db4fb05e6a4ce86f2c93691425626d4b1"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0x3cffd56b47b7b41c56258d9c7731abadc360e073"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0x3e37627deaa754090fbfbb8bd226c1ce66d255e9"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0x53b6936513e738f44fb50d2b9476730c0ab3bfc1"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0xa0e1c89ef1a489c9c7de96311ed5ce5d32c20e4b"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+  - address: "0xf7b31119c2682c88d88d455dbb9d5932c65cf1be"
+    role: other
+    label: "OFAC SDN: Lazarus Group"
+transactions: []

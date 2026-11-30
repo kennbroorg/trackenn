@@ -43,7 +43,7 @@ from core import balances
 from core import risk_flows
 from core import calls
 from core import patterns
-from core import cases
+from core import case_links, cases
 from core import timeline
 
 DEFAULT_FRONT_ORIGINS = ["http://127.0.0.1:4200"]
@@ -470,6 +470,18 @@ def get_case(name: str, request: Request):
     config = get_config(request)
     try:
         result = cases.get_case(config['dbname'], name)
+    except decisions.DatabaseUnreadable:
+        raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return JSONResponse(result)
+
+
+@app.get('/cases/{name}/links')
+def get_case_links(name: str, request: Request):
+    config = get_config(request)
+    try:
+        result = case_links.get_links(config['dbname'], name)
     except decisions.DatabaseUnreadable:
         raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
     if result is None:
