@@ -514,8 +514,9 @@ def test_invalid_order_value_is_rejected(client, value):
     assert response.json()["detail"] == "Invalid 'order' value: use true or false"
 
 
-def test_order_false_works_without_explorer_keys_in_config(db):
-    # INFO: review R1-order-unconditional-key: order=false must not need the explorer key at all
-    app_module.app.state.config = {"level": "INFO", "dbname": str(db)}
+def test_order_false_works_without_explorer_keys_in_config(db, monkeypatch):
+    # INFO: review R1-order-unconditional-key: order=false must not need the explorer key at all;
+    # monkeypatch restores app.state.config afterwards so no later test sees the bare config
+    monkeypatch.setattr(app_module.app.state, "config", {"level": "INFO", "dbname": str(db)}, raising=False)
     with TestClient(app_module.app) as bare:
         assert bare.get("/patterns", params={"address": CENTRAL}).status_code == 200
