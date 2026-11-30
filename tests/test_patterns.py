@@ -238,3 +238,16 @@ def test_swap_with_malformed_stored_input_falls_back_to_flow(client, db):
     assert response.status_code == 200
     swap = response.json()["swaps"][0]
     assert (swap["basis"], swap["function"]) == ("flow", None)
+
+
+def test_mint_then_burn_from_the_zero_address_is_not_a_flash_loan(client, db):
+    # INFO: L65: a lending/deposit token minted to the address and burned in the same tx is not a loan;
+    # the zero address cannot lend, so it is never a lender (generic rule, no protocol knowledge)
+    zero = "0x" + "0" * 40
+    receipt = "0xd000000000000000000000000000000000000d01"
+    transfer(db, "0xmint", zero, CENTRAL, 200 * 10**18, receipt, symbol="dTOK")
+    transfer(db, "0xmint", CENTRAL, zero, 200 * 10**18, receipt, symbol="dTOK")
+
+    body = client.get("/patterns", params={"address": CENTRAL}).json()
+
+    assert body["flash_loans"] == []
