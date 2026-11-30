@@ -187,10 +187,10 @@ def _movement_amount(row, is_native, blockchain):
 
 def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable,
                             others=None):
-    others = others or {}
     """case_transfer/mixer_in/mixer_out/sanctioned events from t_internals and t_transfers, and
     from t_transactions rows that are not already a creation or a message (skip_hashes holds
     those: a normal tx already classified as creation/message is not double-counted here)."""
+    others = others or {}
     events = []
     for table, is_native in (("t_transactions", True), ("t_internals", True), ("t_transfers", False)):
         for row in data[table]:
@@ -240,8 +240,6 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
                 continue
             info = labels[classification["counterparty"]]
             kind = _risk_kind(info["kinds"], classification["direction"])
-            verb = "Received" if classification["direction"] == "in" else "Sent"
-            preposition = "from" if classification["direction"] == "in" else "to"
             descriptor = "a mixer" if "mixer" in kind else "a sanctioned address"
             address, counterparty = classification["address"], classification["counterparty"]
             events.append({
