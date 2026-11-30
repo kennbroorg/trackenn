@@ -21,6 +21,12 @@ creation/message/mixer_in/mixer_out/sanctioned/case_transfer, chosen by priority
 message only apply to normal transactions; a row between two case addresses is a case_transfer;
 otherwise a labelled counterparty makes it a risk event; anything else is not shown). flash_loan
 is a separate, transaction-level overlay: it can coexist with another row's event in the same tx.
+Message events are then grouped by (sender, recipient, text), same rule as /messages group=true,
+except a message whose hash is a case key tx is excluded from the group and stays standalone.
+
+An unreadable stored value or timeStamp (non-numeric text) leaves a value_unreadable decision,
+like /balances and /risk-flows; an unreadable timeStamp sorts with the unstored key txs, at the
+end, instead of being silently coerced to epoch 0.
 
 No case-specific constant (address, amount, protocol name, event text) appears in this module;
 every address and label comes from the case itself or from stored labels/data.
@@ -32,8 +38,8 @@ from collections import defaultdict
 from contextlib import closing
 
 from core import calls, cases, decisions, patterns, risk_flows
-from core.balances import to_int, to_units
-from core.onchain_messages import decode_message
+from core.balances import _is_unreadable, to_int, to_units, track_unreadable
+from core.onchain_messages import decode_message, group_messages
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +114,30 @@ def _labelled_index(label_rows):
     return {address: entry for address, entry in merged.items() if entry["kinds"]}
 
 
+def _timestamp(value):
+    """review-89b56c4cdf6a591b R3-002: an unreadable timeStamp is None, never epoch 0 (silent
+    coercion would sort it first instead of with the other unknown-position events)."""
+    return None if _is_unreadable(value) else to_int(value)
+
+
+def _unreadable_scope(row, case_addresses):
+    """Same scoping as core.balances/core.risk_flows: the case address side of a native
+    movement, the token contract for an ERC-20 row."""
+    sender, receiver = str(row["from"]).lower(), str(row["to"]).lower()
+    return sender if sender in case_addresses else receiver
+
+
+def _track_unreadable(unreadable, case_addresses, table, row):
+    """review-89b56c4cdf6a591b R3-002: every stored row leaves value_unreadable evidence for a
+    non-numeric value/timeStamp/tokenDecimal, the same core.balances.track_unreadable shape
+    /balances and /risk-flows already use, regardless of which event (if any) the row becomes."""
+    if table == "t_transfers":
+        scope, fields = str(row["contractAddress"]).lower(), ("value", "tokenDecimal", "timeStamp")
+    else:
+        scope, fields = _unreadable_scope(row, case_addresses), ("value", "timeStamp")
+    track_unreadable(unreadable, scope, row, fields)
+
+
 def _party(address, role_map, labels):
     address = str(address).lower()
     case_entry = role_map.get(address)
@@ -147,13 +177,14 @@ def _movement_amount(row, is_native, blockchain):
     return str(row["contractAddress"]).lower(), row["tokenSymbol"], to_int(row["tokenDecimal"])
 
 
-def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, skip_hashes):
+def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable):
     """case_transfer/mixer_in/mixer_out/sanctioned events from t_internals and t_transfers, and
     from t_transactions rows that are not already a creation or a message (skip_hashes holds
     those: a normal tx already classified as creation/message is not double-counted here)."""
     events = []
     for table, is_native in (("t_transactions", True), ("t_internals", True), ("t_transfers", False)):
         for row in data[table]:
+            _track_unreadable(unreadable, case_addresses, table, row)
             if is_native and str(row.get("isError")) == "1":
                 continue
             if table == "t_transactions" and row["hash"] in skip_hashes:
@@ -167,7 +198,7 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
             amount_text = to_units(raw, decimals)
             if classification["type"] == "case_transfer":
                 events.append({
-                    "timeStamp": to_int(row["timeStamp"]), "hash": str(row["hash"]),
+                    "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
                     "kind": "case_transfer", "source": ["derived"], "summary": None,
                     "parties": [_party(classification["from"], role_map, labels),
                                 _party(classification["to"], role_map, labels)],
@@ -183,7 +214,7 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
             descriptor = "a mixer" if "mixer" in kind else "a sanctioned address"
             address, counterparty = classification["address"], classification["counterparty"]
             events.append({
-                "timeStamp": to_int(row["timeStamp"]), "hash": str(row["hash"]),
+                "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
                 "kind": kind, "source": ["derived"],
                 "summary": f"{verb} {amount_text} {symbol} {preposition} {descriptor}",
                 "parties": [_party(address, role_map, labels), _party(counterparty, role_map, labels)],
@@ -204,29 +235,50 @@ def _derive_creation_events(data, role_map, labels):
         if row.get("contractAddress"):
             parties.append(_party(row["contractAddress"], role_map, labels))
         events.append({
-            "timeStamp": to_int(row["timeStamp"]), "hash": str(row["hash"]),
+            "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
             "kind": "creation", "source": ["derived"], "summary": "Contract creation",
             "parties": parties, "amount": None, "_pair": None,
         })
     return events, hashes
 
 
-def _derive_message_events(data, role_map, labels):
-    events, hashes = [], set()
+def _derive_message_events(data, role_map, labels, key_hashes):
+    """TL9: a message whose hash is a case key tx stays standalone (so _attach_key_sources can
+    merge its "key" source onto it, same as any other derived kind); every other message is
+    grouped by (sender, recipient, text) with core.onchain_messages.group_messages, the same
+    rule /messages group=true uses, placed at its group's earliest timeStamp."""
+    standalone, grouped_input, hashes = [], [], set()
     for row in data["t_transactions"]:
         text = decode_message(row["input"])
         if text is None:
             continue
+        row_hash = str(row["hash"])
         hashes.add(row["hash"])
         sender, receiver = str(row["from"]).lower(), str(row["to"]).lower()
-        pair = (sender, receiver) if sender in role_map and receiver in role_map else None
-        events.append({
-            "timeStamp": to_int(row["timeStamp"]), "hash": str(row["hash"]),
-            "kind": "message", "source": ["derived"], "summary": text,
+        timestamp = _timestamp(row["timeStamp"])
+        if row_hash in key_hashes:
+            pair = (sender, receiver) if sender in role_map and receiver in role_map else None
+            standalone.append({
+                "timeStamp": timestamp, "hash": row_hash,
+                "kind": "message", "source": ["derived"], "summary": text,
+                "parties": [_party(sender, role_map, labels), _party(receiver, role_map, labels)],
+                "amount": None, "_pair": pair,
+            })
+            continue
+        grouped_input.append({"from": sender, "to": receiver, "text": text,
+                              "timeStamp": timestamp, "hash": row_hash})
+
+    grouped_input.sort(key=lambda message: (message["timeStamp"] is None, message["timeStamp"] or 0))
+    grouped_events = []
+    for group in group_messages(grouped_input):
+        sender, receiver = group["from"], group["to"]
+        grouped_events.append({
+            "timeStamp": group["first_timeStamp"], "hash": None, "hashes": group["hashes"],
+            "kind": "message", "source": ["derived"], "summary": group["text"],
             "parties": [_party(sender, role_map, labels), _party(receiver, role_map, labels)],
-            "amount": None, "_pair": pair,
+            "amount": None, "count": group["count"], "_pair": None,
         })
-    return events, hashes
+    return standalone + grouped_events, hashes
 
 
 def _derive_flash_loan_events(data, case_addresses, role_map, labels, blockchain):
@@ -286,15 +338,17 @@ def _timestamps_by_hash(data):
     by_hash = {}
     for table in ("t_transactions", "t_internals", "t_transfers"):
         for row in data[table]:
-            by_hash.setdefault(str(row["hash"]), to_int(row["timeStamp"]))
+            by_hash.setdefault(str(row["hash"]), _timestamp(row["timeStamp"]))
     return by_hash
 
 
 def _merge_case_transfers(events):
     """TL3: consecutive case_transfer events of the same ordered pair and token merge into one,
     with count/total/every hash; any other event involving either address of an open pair in
-    between breaks that run (not only another event of the exact same pair)."""
-    events = sorted(events, key=lambda event: (event["timeStamp"], event["hash"] or ""))
+    between breaks that run (not only another event of the exact same pair). An unreadable
+    (None) timeStamp sorts last, same as the final event ordering (R3-002)."""
+    events = sorted(events, key=lambda event: (
+        event["timeStamp"] is None, event["timeStamp"] or 0, event["hash"] or ""))
     open_groups = {}
     merged = []
     for event in events:
@@ -312,7 +366,9 @@ def _merge_case_transfers(events):
             group["hashes"].append(event["hash"])
             group["count"] += 1
             group["_raw_amount"] += event["_raw_amount"]
-            group["timeStamp"] = min(group["timeStamp"], event["timeStamp"])
+            if event["timeStamp"] is not None and (
+                    group["timeStamp"] is None or event["timeStamp"] < group["timeStamp"]):
+                group["timeStamp"] = event["timeStamp"]
         else:
             group = {
                 "timeStamp": event["timeStamp"], "hash": None, "hashes": [event["hash"]],
@@ -344,20 +400,24 @@ def _attach_key_sources(events, key_hash):
     return attached
 
 
-def _key_events(connection, case, role_map, labels, events):
+def _key_events(connection, case, role_map, labels_by_network, events):
+    """labels_by_network keeps each network's own labels separate (R2-dead-parameter): a
+    counterparty labelled on one network is never shown with another network's label."""
     by_network = defaultdict(list)
     for tx in case["transactions"]:
         by_network[tx["network"]].append(tx["hash"].lower())
 
-    row_timestamps, row_parties, row_amounts = {}, {}, {}
+    row_timestamps, row_parties, row_amounts, row_network = {}, {}, {}, {}
     for blockchain, hashes in by_network.items():
         key_data = _key_tx_rows(connection, blockchain, hashes)
         for row in key_data["t_transactions"] + key_data["t_internals"]:
-            row_timestamps.setdefault(row["hash"], to_int(row["timeStamp"]))
+            row_timestamps.setdefault(row["hash"], _timestamp(row["timeStamp"]))
             row_parties.setdefault(row["hash"], (row["from"], row["to"]))
+            row_network.setdefault(row["hash"], blockchain)
         for row in key_data["t_transfers"]:
-            row_timestamps.setdefault(row["hash"], to_int(row["timeStamp"]))
+            row_timestamps.setdefault(row["hash"], _timestamp(row["timeStamp"]))
             row_parties.setdefault(row["hash"], (row["from"], row["to"]))
+            row_network.setdefault(row["hash"], blockchain)
             row_amounts.setdefault(row["hash"], {
                 "token": str(row["contractAddress"]).lower(), "symbol": row["tokenSymbol"],
                 "amount": to_units(to_int(row["value"]), to_int(row["tokenDecimal"]))})
@@ -367,8 +427,7 @@ def _key_events(connection, case, role_map, labels, events):
         tx_hash = tx["hash"].lower()
         if _attach_key_sources(events, tx_hash):
             continue
-        timestamp = row_timestamps.get(tx_hash)
-        if timestamp is None:
+        if tx_hash not in row_timestamps:
             found_decisions.append(decisions.make(
                 "key_tx_unstored", tx_hash, "case key transaction",
                 "A case key transaction has no stored data; only its recorded event is shown",
@@ -378,29 +437,15 @@ def _key_events(connection, case, role_map, labels, events):
                 "summary": tx["event"], "parties": [], "amount": None,
             })
             continue
+        labels = labels_by_network.get(row_network[tx_hash], {})
         sender, receiver = row_parties.get(tx_hash, (None, None))
         parties = [_party(sender, role_map, labels), _party(receiver, role_map, labels)] \
             if sender and receiver else []
         standalone.append({
-            "timeStamp": timestamp, "hash": tx_hash, "kind": "key", "source": ["key"],
+            "timeStamp": row_timestamps[tx_hash], "hash": tx_hash, "kind": "key", "source": ["key"],
             "summary": tx["event"], "parties": parties, "amount": row_amounts.get(tx_hash),
         })
     return standalone, found_decisions
-
-
-def _labels_for_all(by_network, connection):
-    """Labels of every network the case uses, merged by address (key events can reference a
-    counterparty of any of the case's networks)."""
-    merged = {}
-    for blockchain in by_network:
-        label_chain = risk_flows.LABEL_CHAIN.get(blockchain)
-        if not label_chain:
-            continue
-        rows = connection.execute(
-            "SELECT lower(address), name, labels FROM t_labels WHERE blockChain = ?",
-            (label_chain,)).fetchall()
-        merged.update(_labelled_index(rows))
-    return merged
 
 
 def _public_event(event):
@@ -450,29 +495,38 @@ def get_timeline(dbname, name, kinds=None):
             "Some case addresses were never downloaded; their events can be missing",
             {"addresses": undownloaded}))
 
+    key_hashes_by_network = defaultdict(set)
+    for tx in case["transactions"]:
+        key_hashes_by_network[tx["network"]].add(tx["hash"].lower())
+
     events = []
+    unreadable = {}
     key_events, key_decisions = [], []
     try:
         with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+            # INFO: R2-dead-parameter: labels are loaded once per network here and reused by
+            # _key_events below (kept per network, never merged/overwritten across networks)
+            labels_by_network = {}
             for blockchain, addresses in by_network.items():
                 case_addresses = set(addresses)
                 data = _read_network(connection, blockchain, case_addresses)
                 labels = _labelled_index(data["labels"])
+                labels_by_network[blockchain] = labels
                 creation_events, creation_hashes = _derive_creation_events(data, role_map, labels)
-                message_events, message_hashes = _derive_message_events(data, role_map, labels)
+                message_events, message_hashes = _derive_message_events(
+                    data, role_map, labels, key_hashes_by_network[blockchain])
                 skip_hashes = creation_hashes | message_hashes
                 events.extend(creation_events)
                 events.extend(message_events)
                 events.extend(_derive_movement_events(
-                    data, case_addresses, labels, role_map, blockchain, skip_hashes))
+                    data, case_addresses, labels, role_map, blockchain, skip_hashes, unreadable))
                 loans = _derive_flash_loan_events(data, case_addresses, role_map, labels, blockchain)
                 timestamps = _timestamps_by_hash(data)
                 for loan in loans:
-                    loan["timeStamp"] = timestamps.get(loan["hash"], 0)
+                    loan["timeStamp"] = timestamps.get(loan["hash"])
                 events.extend(loans)
             events = _merge_case_transfers(events)
-            key_events, key_decisions = _key_events(
-                connection, case, role_map, _labels_for_all(by_network, connection), events)
+            key_events, key_decisions = _key_events(connection, case, role_map, labels_by_network, events)
     except sqlite3.Error as error:
         if not decisions.not_created_yet(error, dbname):
             logger.error("Timeline: investigation database unreadable: %s", error)
@@ -480,6 +534,13 @@ def get_timeline(dbname, name, kinds=None):
 
     events.extend(key_events)
     found_decisions.extend(key_decisions)
+    for scope in sorted(unreadable):
+        entry = unreadable[scope]
+        details = {"count": entry["count"], "fields": sorted(entry["fields"]), "hashes": entry["hashes"]}
+        logger.warning("Timeline: unreadable stored value for %s: %s", scope, details)
+        found_decisions.append(decisions.make(
+            "value_unreadable", scope, "non-numeric stored value counted as 0",
+            "A stored numeric field was not a number and was counted as 0", details))
     events.sort(key=lambda event: (event["timeStamp"] is None, event["timeStamp"] or 0, event.get("hash") or ""))
 
     public_events = [_public_event(event) for event in events]
