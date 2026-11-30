@@ -107,11 +107,26 @@ def _movements_by_hash(data, address, blockchain, unreadable):
 ZERO_ADDRESS = "0x" + "0" * 40
 
 
+# INFO: real flash loan fees are well below 1% (0% to a few tenths of a percent); a round trip whose
+#       "fee" exceeds this is vault-style mint/burn or a deposit/withdraw, not a loan (L72). Generic
+#       bound, no protocol knowledge.
+MAX_FLASH_LOAN_FEE_PCT = 1.0
+
+
 def flash_loans(tx_hash, movements):
     """Groups movements of one tx by (token, counterparty): a group that both received from and
     sent back to the same counterparty, with at least as much sent as received, is a flash loan
     leg pair. Returns (flash_loans, remaining) where remaining excludes those legs, so they are
-    never also counted as a swap. Public for reuse (core/timeline.py, S16)."""
+    never also counted as a swap. Public for reuse (core/timeline.py, S16). Round trips with an
+    implausible fee are neither loans nor swaps (see classify_round_trips)."""
+    loans, _suspects, remaining = classify_round_trips(tx_hash, movements)
+    return loans, remaining
+
+
+def classify_round_trips(tx_hash, movements):
+    """Same grouping as flash_loans, returning (loans, suspects, remaining): a round trip whose fee
+    exceeds MAX_FLASH_LOAN_FEE_PCT is a suspect, not a loan; its legs are still removed from
+    remaining so they are never reported as a swap either."""
     groups = {}
     for movement in movements:
         key = (movement["token"], movement["counterparty"])
@@ -120,7 +135,7 @@ def flash_loans(tx_hash, movements):
         group["legs"].append(movement)
         group["in" if movement["direction"] == "in" else "out"] += movement["value"]
 
-    found = []
+    found, suspects = [], []
     used = set()
     for (token, counterparty), group in groups.items():
         if counterparty == ZERO_ADDRESS:  # INFO: mint then burn of a token is not a loan; nobody lends from 0x0
@@ -130,13 +145,16 @@ def flash_loans(tx_hash, movements):
         borrowed, repaid = group["in"], group["out"]
         fee = repaid - borrowed
         fee_pct = round(float(Decimal(fee) / Decimal(borrowed) * 100), 4)
+        used.update(id(leg) for leg in group["legs"])
+        if fee_pct > MAX_FLASH_LOAN_FEE_PCT:
+            suspects.append({"hash": tx_hash, "token": token, "lender": counterparty, "fee_pct": fee_pct})
+            continue
         found.append({
             "hash": tx_hash, "token": token, "symbol": group["symbol"], "lender": counterparty,
             "borrowed": to_units(borrowed, group["decimals"]), "repaid": to_units(repaid, group["decimals"]),
             "fee": to_units(fee, group["decimals"]), "fee_pct": fee_pct})
-        used.update(id(leg) for leg in group["legs"])
     remaining = [movement for movement in movements if id(movement) not in used]
-    return found, remaining
+    return found, suspects, remaining
 
 
 def _swap(tx_hash, movements):
@@ -241,13 +259,14 @@ def get_patterns(dbname, address, blockchain="eth"):
     unreadable = {}
     by_hash = _movements_by_hash(data, address, blockchain, unreadable)
 
-    found_loans, swaps = [], []
+    found_loans, suspects, swaps = [], [], []
     multi_transfer_hashes = 0
     for tx_hash, movements in by_hash.items():
         if len(movements) > 1:
             multi_transfer_hashes += 1
-        loans, remaining = flash_loans(tx_hash, movements)
+        loans, tx_suspects, remaining = classify_round_trips(tx_hash, movements)
         found_loans.extend(loans)
+        suspects.extend(tx_suspects)
         swap = _swap(tx_hash, remaining)
         if swap:
             function = _resolve_function(dbname, blockchain, tx_hash)
@@ -265,6 +284,13 @@ def get_patterns(dbname, address, blockchain="eth"):
         found.append(decisions.make(
             "value_unreadable", scope, "non-numeric stored value counted as 0",
             "A stored numeric field was not a number and was counted as 0", details))
+    if suspects:
+        suspects.sort(key=lambda s: (s["hash"], s["token"], s["lender"]))
+        found.append(decisions.make(
+            "flash_loan_suspect", address, f"round trip fee above {MAX_FLASH_LOAN_FEE_PCT}%",
+            "A borrow-and-repay shape with an implausible fee was not reported as a flash loan: it is "
+            "more likely a vault mint/burn or a deposit/withdraw",
+            {"count": len(suspects), "max_fee_pct": MAX_FLASH_LOAN_FEE_PCT, "examples": suspects[:5]}))
     if found_loans or swaps or multi_transfer_hashes:
         found.append(decisions.make(
             "pattern_partial", address, "tokentx scoped to the queried address",
