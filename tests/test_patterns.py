@@ -251,3 +251,34 @@ def test_mint_then_burn_from_the_zero_address_is_not_a_flash_loan(client, db):
     body = client.get("/patterns", params={"address": CENTRAL}).json()
 
     assert body["flash_loans"] == []
+
+
+VAULT = "0xfa00000000000000000000000000000000000fa1"
+VTOKEN = "0xfb00000000000000000000000000000000000fb1"
+
+
+def test_round_trip_with_an_extreme_fee_is_not_a_flash_loan_but_a_suspect_decision(client, db):
+    # INFO: L72: vault-style mint/burn through a contract looks like borrow+repay with an absurd "fee";
+    # real flash loan fees are far below 1%, so such a round trip is reported as suspect, never as a loan
+    transfer(db, "0xvault", VAULT, CENTRAL, 100 * 10**18, VTOKEN, symbol="vTOK", log_index=1)
+    transfer(db, "0xvault", CENTRAL, VAULT, 200 * 10**18, VTOKEN, symbol="vTOK", log_index=2)
+
+    body = client.get("/patterns", params={"address": CENTRAL}).json()
+
+    assert body["flash_loans"] == []
+    assert body["swaps"] == []
+    suspects = [d for d in body["decisions"] if d["code"] == "flash_loan_suspect"]
+    assert len(suspects) == 1 and suspects[0]["scope"] == CENTRAL
+    assert suspects[0]["details"] == {
+        "count": 1, "max_fee_pct": 1.0,
+        "examples": [{"hash": "0xvault", "token": VTOKEN, "lender": VAULT, "fee_pct": 100.0}]}
+
+
+def test_round_trip_with_a_small_fee_is_still_a_flash_loan(client, db):
+    transfer(db, "0xsmall", VAULT, CENTRAL, 1000 * 10**18, VTOKEN, symbol="vTOK", log_index=1)
+    transfer(db, "0xsmall", CENTRAL, VAULT, 1005 * 10**18, VTOKEN, symbol="vTOK", log_index=2)
+
+    body = client.get("/patterns", params={"address": CENTRAL}).json()
+
+    assert [(f["hash"], f["fee_pct"]) for f in body["flash_loans"]] == [("0xsmall", 0.5)]
+    assert "flash_loan_suspect" not in [d["code"] for d in body["decisions"]]
