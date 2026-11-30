@@ -282,3 +282,24 @@ def test_round_trip_with_a_small_fee_is_still_a_flash_loan(client, db):
 
     assert [(f["hash"], f["fee_pct"]) for f in body["flash_loans"]] == [("0xsmall", 0.5)]
     assert "flash_loan_suspect" not in [d["code"] for d in body["decisions"]]
+
+
+ZERO = "0x" + "0" * 40
+RECEIPT = "0xae00000000000000000000000000000000000ae1"
+
+
+@pytest.mark.parametrize("legs, expected", [
+    # (from, to, value, token, symbol) relative to CENTRAL; generic shapes, no protocol knowledge
+    ([(CENTRAL, POOL, 100, USDC, "USDC"), (POOL, CENTRAL, 1, WETH, "WETH")], "swap"),
+    ([(CENTRAL, POOL, 100, USDC, "USDC"), (ZERO, CENTRAL, 100, RECEIPT, "aUSDC")], "deposit"),
+    ([(CENTRAL, ZERO, 100, RECEIPT, "aUSDC"), (POOL, CENTRAL, 100, USDC, "USDC")], "withdraw"),
+    ([(CENTRAL, ZERO, 100, RECEIPT, "aUSDC"), (ZERO, CENTRAL, 90, WETH, "vWETH")], "convert"),
+])
+def test_swap_kind_says_whether_a_token_was_minted_or_burned(client, db, legs, expected):
+    # INFO: L78: a minted receipt token (from 0x0) is a deposit, a burned one (to 0x0) a withdrawal
+    for index, (frm, to, value, token, symbol) in enumerate(legs):
+        transfer(db, "0xkind", frm, to, value * 10**6, token, symbol=symbol, decimals=6, log_index=index)
+
+    swaps = client.get("/patterns", params={"address": CENTRAL}).json()["swaps"]
+
+    assert [(s["hash"], s["kind"]) for s in swaps] == [("0xkind", expected)]

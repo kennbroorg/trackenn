@@ -157,6 +157,19 @@ def classify_round_trips(tx_hash, movements):
     return found, suspects, remaining
 
 
+def _swap_kind(minted, burned):
+    """Generic, protocol-free reading of an exchange (L78): a token minted to the address (from 0x0)
+    is a receipt for a deposit, a token burned by it (to 0x0) is redeemed in a withdrawal, both is a
+    conversion between receipt tokens; otherwise it is a market swap."""
+    if minted and burned:
+        return "convert"
+    if minted:
+        return "deposit"
+    if burned:
+        return "withdraw"
+    return "swap"
+
+
 def _swap(tx_hash, movements):
     sent, received = {}, {}
     for movement in movements:
@@ -176,8 +189,11 @@ def _swap(tx_hash, movements):
     if not (sent_tokens - received_tokens) or not (received_tokens - sent_tokens):
         return None  # no token sent that was not also received back, or vice versa: not T1 -> T2
 
+    minted = any(entry["from"] == ZERO_ADDRESS for entry in received.values())
+    burned = any(entry["to"] == ZERO_ADDRESS for entry in sent.values())
     return {
         "hash": tx_hash,
+        "kind": _swap_kind(minted, burned),
         "sent": [{"token": e["token"], "symbol": e["symbol"], "amount": to_units(e["amount"], e["decimals"]),
                   "to": e["to"]} for e in sorted(sent.values(), key=lambda e: (e["token"], e["to"]))],
         "received": [{"token": e["token"], "symbol": e["symbol"], "amount": to_units(e["amount"], e["decimals"]),
