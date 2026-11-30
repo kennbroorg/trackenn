@@ -66,7 +66,7 @@ def _rows(cursor):
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
-def _read_network(connection, blockchain, addresses):
+def read_network(connection, blockchain, addresses):
     """Every stored row of this network where a case address is a party, plus every labelled
     address of this network's label source. Read-only; raises nothing here, sqlite3.Error is
     for the caller. The address set is bound as a single JSON string and unpacked by SQLite's
@@ -89,7 +89,7 @@ def _read_network(connection, blockchain, addresses):
 
 
 def _key_tx_rows(connection, blockchain, hashes):
-    """Same json_each binding as _read_network, for a set of transaction hashes."""
+    """Same json_each binding as read_network, for a set of transaction hashes."""
     if not hashes:
         return {"t_transactions": [], "t_internals": [], "t_transfers": []}
     hash_json = json.dumps(sorted(hashes))
@@ -117,7 +117,7 @@ def _labelled_index(label_rows):
     return {address: entry for address, entry in merged.items() if entry["kinds"]}
 
 
-def _timestamp(value):
+def timestamp_or_none(value):
     """review-89b56c4cdf6a591b R3-002: an unreadable timeStamp is None, never epoch 0 (silent
     coercion would sort it first instead of with the other unknown-position events)."""
     return None if _is_unreadable(value) else to_int(value)
@@ -158,28 +158,37 @@ def _risk_kind(kinds, direction):
     return "sanctioned"
 
 
+def _direction_of(sender, receiver, case_addresses, membership):
+    """S20(e): the one direction rule case_link and risk both need -- a case address on one
+    side, a member of `membership` (labels or the other-case index) on the other -- shared
+    instead of repeated once per event kind."""
+    if sender in case_addresses and receiver in membership:
+        return {"address": sender, "counterparty": receiver, "direction": "out"}
+    if receiver in case_addresses and sender in membership:
+        return {"address": receiver, "counterparty": sender, "direction": "in"}
+    return None
+
+
 def _classify_movement(sender, receiver, case_addresses, labels, others=None):
-    """One row (sender -> receiver) becomes at most one of case_transfer/risk, by priority:
-    both sides being case addresses wins (case_transfer); otherwise a labelled counterparty
-    of a case address makes it a risk event; anything else is not a timeline event on its own
-    (it may still be part of a flash_loan, computed separately)."""
+    """One row (sender -> receiver) becomes at most one of case_transfer/case_link/risk, by
+    priority: both sides being case addresses wins (case_transfer); otherwise a counterparty
+    of a case address that belongs to another loaded case makes it a case_link; otherwise a
+    labelled counterparty makes it a risk event; anything else is not a timeline event on its
+    own (it may still be part of a flash_loan, computed separately)."""
     if sender == receiver:
         return None
     if sender in case_addresses and receiver in case_addresses:
         return {"type": "case_transfer", "from": sender, "to": receiver}
-    others = others or {}
-    if sender in case_addresses and sender != receiver and receiver in others:
-        return {"type": "case_link", "address": sender, "counterparty": receiver, "direction": "out"}
-    if receiver in case_addresses and receiver != sender and sender in others:
-        return {"type": "case_link", "address": receiver, "counterparty": sender, "direction": "in"}
-    if sender in case_addresses and receiver in labels:
-        return {"type": "risk", "address": sender, "counterparty": receiver, "direction": "out"}
-    if receiver in case_addresses and sender in labels:
-        return {"type": "risk", "address": receiver, "counterparty": sender, "direction": "in"}
+    link = _direction_of(sender, receiver, case_addresses, others or {})
+    if link:
+        return {"type": "case_link", **link}
+    risk = _direction_of(sender, receiver, case_addresses, labels)
+    if risk:
+        return {"type": "risk", **risk}
     return None
 
 
-def _movement_amount(row, is_native, blockchain):
+def movement_amount(row, is_native, blockchain):
     if is_native:
         return "eth", NATIVE_SYMBOL[blockchain], NATIVE_DECIMALS
     return str(row["contractAddress"]).lower(), row["tokenSymbol"], to_int(row["tokenDecimal"])
@@ -203,12 +212,12 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
             classification = _classify_movement(sender, receiver, case_addresses, labels, others)
             if classification is None:
                 continue
-            token, symbol, decimals = _movement_amount(row, is_native, blockchain)
+            token, symbol, decimals = movement_amount(row, is_native, blockchain)
             raw = to_int(row["value"])
             amount_text = to_units(raw, decimals)
             if classification["type"] == "case_transfer":
                 events.append({
-                    "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
+                    "timeStamp": timestamp_or_none(row["timeStamp"]), "hash": str(row["hash"]),
                     "kind": "case_transfer", "source": ["derived"], "summary": None,
                     "parties": [_party(classification["from"], role_map, labels),
                                 _party(classification["to"], role_map, labels)],
@@ -224,7 +233,7 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
                 linked = others[counterparty]
                 case_names = ", ".join(entry["case"] for entry in linked)
                 event = {
-                    "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
+                    "timeStamp": timestamp_or_none(row["timeStamp"]), "hash": str(row["hash"]),
                     "kind": "case_link", "source": ["derived"],
                     "summary": (f"{verb} {amount_text} {symbol} {preposition} {counterparty}, "
                                 f"an address of case {case_names}"),
@@ -243,7 +252,7 @@ def _derive_movement_events(data, case_addresses, labels, role_map, blockchain, 
             descriptor = "a mixer" if "mixer" in kind else "a sanctioned address"
             address, counterparty = classification["address"], classification["counterparty"]
             events.append({
-                "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
+                "timeStamp": timestamp_or_none(row["timeStamp"]), "hash": str(row["hash"]),
                 "kind": kind, "source": ["derived"],
                 "summary": f"{verb} {amount_text} {symbol} {preposition} {descriptor}",
                 "parties": [_party(address, role_map, labels), _party(counterparty, role_map, labels)],
@@ -264,7 +273,7 @@ def _derive_creation_events(data, role_map, labels):
         if row.get("contractAddress"):
             parties.append(_party(row["contractAddress"], role_map, labels))
         events.append({
-            "timeStamp": _timestamp(row["timeStamp"]), "hash": str(row["hash"]),
+            "timeStamp": timestamp_or_none(row["timeStamp"]), "hash": str(row["hash"]),
             "kind": "creation", "source": ["derived"], "summary": "Contract creation",
             "parties": parties, "amount": None, "_pair": None,
         })
@@ -284,7 +293,7 @@ def _derive_message_events(data, role_map, labels, key_hashes):
         row_hash = str(row["hash"])
         hashes.add(row["hash"])
         sender, receiver = str(row["from"]).lower(), str(row["to"]).lower()
-        timestamp = _timestamp(row["timeStamp"])
+        timestamp = timestamp_or_none(row["timeStamp"])
         if row_hash in key_hashes:
             pair = (sender, receiver) if sender in role_map and receiver in role_map else None
             standalone.append({
@@ -319,13 +328,13 @@ def _derive_flash_loan_events(data, case_addresses, role_map, labels, blockchain
     for row in data["t_internals"]:
         if str(row.get("isError")) == "1":
             continue
-        for address, counterparty, direction in _sides(row, case_addresses):
+        for address, counterparty, direction in sides(row, case_addresses):
             by_address_hash[address][row["hash"]].append({
                 "token": "eth", "symbol": native, "decimals": NATIVE_DECIMALS,
                 "counterparty": counterparty, "direction": direction, "value": to_int(row["value"])})
     for row in data["t_transfers"]:
         contract = str(row["contractAddress"]).lower()
-        for address, counterparty, direction in _sides(row, case_addresses):
+        for address, counterparty, direction in sides(row, case_addresses):
             by_address_hash[address][row["hash"]].append({
                 "token": contract, "symbol": row["tokenSymbol"], "decimals": to_int(row["tokenDecimal"]),
                 "counterparty": counterparty, "direction": direction, "value": to_int(row["value"])})
@@ -353,7 +362,7 @@ def _derive_flash_loan_events(data, case_addresses, role_map, labels, blockchain
     return events
 
 
-def _sides(row, case_addresses):
+def sides(row, case_addresses):
     sender, receiver = str(row["from"]).lower(), str(row["to"]).lower()
     sides = []
     if sender in case_addresses and sender != receiver:
@@ -367,7 +376,7 @@ def _timestamps_by_hash(data):
     by_hash = {}
     for table in ("t_transactions", "t_internals", "t_transfers"):
         for row in data[table]:
-            by_hash.setdefault(str(row["hash"]), _timestamp(row["timeStamp"]))
+            by_hash.setdefault(str(row["hash"]), timestamp_or_none(row["timeStamp"]))
     return by_hash
 
 
@@ -440,11 +449,11 @@ def _key_events(connection, case, role_map, labels_by_network, events):
     for blockchain, hashes in by_network.items():
         key_data = _key_tx_rows(connection, blockchain, hashes)
         for row in key_data["t_transactions"] + key_data["t_internals"]:
-            row_timestamps.setdefault(row["hash"], _timestamp(row["timeStamp"]))
+            row_timestamps.setdefault(row["hash"], timestamp_or_none(row["timeStamp"]))
             row_parties.setdefault(row["hash"], (row["from"], row["to"]))
             row_network.setdefault(row["hash"], blockchain)
         for row in key_data["t_transfers"]:
-            row_timestamps.setdefault(row["hash"], _timestamp(row["timeStamp"]))
+            row_timestamps.setdefault(row["hash"], timestamp_or_none(row["timeStamp"]))
             row_parties.setdefault(row["hash"], (row["from"], row["to"]))
             row_network.setdefault(row["hash"], blockchain)
             row_amounts.setdefault(row["hash"], {
@@ -541,7 +550,7 @@ def get_timeline(dbname, name, kinds=None):
             other_index = cases.other_case_index(connection, name)
             for blockchain, addresses in by_network.items():
                 case_addresses = set(addresses)
-                data = _read_network(connection, blockchain, case_addresses)
+                data = read_network(connection, blockchain, case_addresses)
                 labels = _labelled_index(data["labels"])
                 labels_by_network[blockchain] = labels
                 creation_events, creation_hashes = _derive_creation_events(data, role_map, labels)
