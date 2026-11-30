@@ -104,6 +104,9 @@ def _movements_by_hash(data, address, blockchain, unreadable):
     return by_hash
 
 
+ZERO_ADDRESS = "0x" + "0" * 40
+
+
 def flash_loans(tx_hash, movements):
     """Groups movements of one tx by (token, counterparty): a group that both received from and
     sent back to the same counterparty, with at least as much sent as received, is a flash loan
@@ -120,6 +123,8 @@ def flash_loans(tx_hash, movements):
     found = []
     used = set()
     for (token, counterparty), group in groups.items():
+        if counterparty == ZERO_ADDRESS:  # INFO: mint then burn of a token is not a loan; nobody lends from 0x0
+            continue
         if group["in"] <= 0 or group["out"] < group["in"]:
             continue
         borrowed, repaid = group["in"], group["out"]
