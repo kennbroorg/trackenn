@@ -198,19 +198,29 @@ def active_stream():
 
 
 def tracked(generator):
-    """Count the stream as active until it ends, and turn an unhandled error into a final
-    error event: a dropped connection makes EventSource retry silently."""
-    with active_stream():
-        try:
-            yield from generator
-        except Exception as error:
-            logger.exception("Stream failed")
-            data = json.dumps({"msg": f"Error: {error}", "end": True, "error": True, "content": {}})
-            yield f"data:{data}\n\n"
+    """Turn an unhandled error into a final error event (API keys masked): a dropped
+    connection makes EventSource retry silently."""
+    try:
+        yield from generator
+    except Exception as error:
+        logger.exception("Stream failed")
+        message = api_client.redact(f"Error: {error}")
+        data = json.dumps({"msg": message, "end": True, "error": True, "content": {}})
+        yield f"data:{data}\n\n"
+
+
+class TrackedStreamingResponse(StreamingResponse):
+    """Counts as active for as long as the response runs. On a client disconnect Starlette
+    abandons the worker thread and the generator never resumes, so the count follows the
+    response task (whose finally always runs), never the generator's own cleanup."""
+
+    async def __call__(self, scope, receive, send):
+        with active_stream():
+            await super().__call__(scope, receive, send)
 
 
 def event_stream(generator):
-    return StreamingResponse(tracked(generator), media_type='text/event-stream')
+    return TrackedStreamingResponse(tracked(generator), media_type='text/event-stream')
 
 
 def test_response(data):
@@ -572,12 +582,14 @@ def reset_investigation(request: Request):
     if origin is not None and origin not in FRONT_ORIGINS:
         return JSONResponse({"msg": "Origin not allowed", "deleted": False, "error": True}, status_code=403)
 
-    if streams_running():
-        return JSONResponse({"msg": "An investigation is loading, wait for it to finish before resetting",
-                             "deleted": False, "error": True}, status_code=409)
+    # INFO: Check and delete under the same lock a stream takes to start, so none starts in between
+    with _streams_lock:
+        if _streams:
+            return JSONResponse({"msg": "An investigation is loading, wait for it to finish before resetting",
+                                 "deleted": False, "error": True}, status_code=409)
 
-    # HACK: Multiuser?
-    result = misc.reset_db(get_config(request)['dbname'])
+        # HACK: Multiuser?
+        result = misc.reset_db(get_config(request)['dbname'])
     return JSONResponse(result, status_code=500 if result['error'] else 200)
 
 

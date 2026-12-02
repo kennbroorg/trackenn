@@ -128,8 +128,8 @@ def test_streams_count_as_active_until_they_end(client):
         seen.append(app_module.streams_running())
         yield "data:{}\n\n"
 
-    for _ in app_module.tracked(generator()):
-        pass
+    client.app.add_api_route("/_test_stream", lambda: app_module.event_stream(generator()))
+    client.get("/_test_stream")
 
     assert seen == [1]
     assert app_module.streams_running() == 0
@@ -157,4 +157,45 @@ def test_a_stream_that_crashes_ends_with_an_error_event_instead_of_dropping_the_
     events = list(app_module.tracked(generator()))
 
     assert events[-1] == 'data:{"msg": "Error: database is locked", "end": true, "error": true, "content": {}}\n\n'
-    assert app_module.streams_running() == 0
+
+
+def test_a_client_disconnect_releases_the_stream_without_waiting_for_the_generator():
+    # INFO: Starlette abandons the worker thread on disconnect; the generator never resumes,
+    #       so the count must follow the response, not the generator (verify, 2026-12-02)
+    import anyio
+
+    def generator():
+        # INFO: a step already inside next() runs to its end (threads cannot be interrupted);
+        #       the remaining steps never run, and the count drops without them
+        for _ in range(6):
+            yield "data:{}\n\n"
+            time.sleep(0.3)
+
+    async def receive():
+        await anyio.sleep(0.1)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async def run():
+        scope = {"type": "http", "asgi": {"spec_version": "2.0"}, "method": "GET", "headers": []}
+        start = time.time()
+        await app_module.event_stream(generator())(scope, receive, send)
+        return time.time() - start, app_module.streams_running()
+
+    elapsed, running = anyio.run(run)
+
+    assert elapsed < 1
+    assert running == 0
+
+
+def test_the_stream_error_event_masks_api_keys():
+    def generator():
+        raise ValueError("GET https://api.etherscan.io/v2/api?module=account&apikey=SECRET123 failed")
+        yield
+
+    events = list(app_module.tracked(generator()))
+
+    assert "SECRET123" not in events[-1]
+    assert "apikey=***" in events[-1]
