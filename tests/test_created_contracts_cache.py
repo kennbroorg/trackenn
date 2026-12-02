@@ -390,3 +390,75 @@ def test_level1_kept_when_budget_runs_out_after_txlist(db):
     assert [c["address"] for c in result["contracts"]] == [created]
     assert result["incomplete"] is True
     assert CENTRAL in result["pending"]
+
+
+# ---- cache_only: the workspace shows a cached walk without spending (2026-12-02) ----
+
+def no_calls(*args, **kwargs):
+    raise AssertionError("cache_only must never call the explorer")
+
+
+def test_cache_only_serves_a_fully_cached_walk_with_zero_calls(db):
+    level1_txlist = [create_row(0, CENTRAL, "0xp000")]
+    first = FakeFetchLevel1(level1_txlist, [])
+    spent = created_contracts.get_created_contracts(str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=first)
+
+    cached = created_contracts.get_created_contracts(
+        str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=no_calls, cache_only=True)
+
+    assert cached["cached"] is True
+    assert cached["calls"] == 0
+    assert cached["contracts"] == spent["contracts"]
+    # INFO: a cached answer also says it came from the cache (served_from_cache, use refresh)
+    assert codes(cached) == ["served_from_cache"] + codes(spent)
+
+
+def test_cache_only_with_nothing_cached_answers_not_cached_and_empty(db):
+    result = created_contracts.get_created_contracts(
+        str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=no_calls, cache_only=True)
+
+    assert result == {"contracts": [], "truncated": False, "limit": None, "incomplete": False,
+                      "pending": [], "decisions": [], "calls": 0, "cached": False}
+
+
+def test_cache_only_with_a_partly_cached_walk_answers_not_cached(db):
+    # INFO: a budget of one call caches the address's txlist only; its txlistinternal is
+    #       still missing, so showing this walk would need a call
+    first = FakeFetchLevel1([create_row(0, CENTRAL, "0xp000")], [])
+    created_contracts.get_created_contracts(str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=first,
+                                            max_calls=1)
+    assert [call[0] for call in first.calls] == ["txlist"]
+
+    result = created_contracts.get_created_contracts(
+        str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=no_calls, cache_only=True)
+
+    assert result["cached"] is False
+    assert result["contracts"] == [] and result["decisions"] == [] and result["calls"] == 0
+
+
+def test_a_spending_query_does_not_report_cached(db):
+    first = FakeFetchLevel1([], [])
+
+    result = created_contracts.get_created_contracts(str(db), CENTRAL, "eth", CHAIN_ID, KEY, fetch_all_pages=first)
+
+    assert "cached" not in result
+
+
+def test_endpoint_cache_only_spends_nothing_and_persists_no_decisions(client, db, monkeypatch):
+    monkeypatch.setattr(api_client, "fetch_all_pages", no_calls)
+
+    response = client.get("/created-contracts", params={"address": CENTRAL, "cache_only": "true"})
+
+    assert response.status_code == 200
+    assert response.json()["cached"] is False
+    with closing(sqlite3.connect(db)) as conn:
+        has_table = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 't_decisions'").fetchone()
+        stored = conn.execute("SELECT * FROM t_decisions").fetchall() if has_table else []
+    assert stored == []
+
+
+def test_endpoint_invalid_cache_only_is_400(client):
+    response = client.get("/created-contracts", params={"address": CENTRAL, "cache_only": "yes"})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid 'cache_only' value: use true or false"
