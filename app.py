@@ -375,6 +375,14 @@ def get_created_contracts(request: Request):
     chainid = api_client.BSC_CHAIN_ID if network == 'bsc' else api_client.ETH_CHAIN_ID
     key = config['bscscan'] if network == 'bsc' else config['ethscan']
     refresh = params.get('refresh', 'false').lower() == 'true'
+    cache_only_raw = params.get('cache_only', 'false').lower()
+    if cache_only_raw not in ('true', 'false'):
+        raise HTTPException(status_code=400, detail="Invalid 'cache_only' value: use true or false")
+    if cache_only_raw == 'true':
+        # INFO: a read of a previous lookup: zero calls, and its decisions were persisted then
+        result = created_contracts.get_created_contracts(
+            config['dbname'], params['address'], network, chainid, key, cache_only=True)
+        return JSONResponse({'address': params['address'], **result})
     max_calls = created_contracts.DEFAULT_MAX_CALLS
     if params.get('max_calls'):
         try:

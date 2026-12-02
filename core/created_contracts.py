@@ -98,6 +98,17 @@ class CallBudget:
         self.calls += 1
 
 
+class CacheOnlyBudget(CallBudget):
+    """No download is ever available: every cache miss stops the walk (cache_only)."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.max_calls = 0
+
+    def available(self):
+        return False
+
+
 class Source:
     """Where each contract's own creations come from (S1): the per-address cache in
     t_created_contracts_cache when it has them, the explorer API otherwise. Successful
@@ -457,8 +468,39 @@ def _report_level1_cut(result, address, budget):
 
 
 def get_created_contracts(dbname, address, blockchain, chainid, key, fetch_all_pages=None, refresh=False,
-                          max_calls=DEFAULT_MAX_CALLS):
-    """Entry point (S4): level 1 from stored data when the address was collected (no API
+                          max_calls=DEFAULT_MAX_CALLS, cache_only=False):
+    """cache_only answers the walk only when every step is already cached (stored data or
+    t_created_contracts_cache), with zero explorer calls and `cached: true`; any missing step
+    answers an empty result with `cached: false` instead of a partial one, so the workspace
+    can show a previous lookup without spending and offer the paid action otherwise."""
+    if cache_only:
+        return _cached_walk(dbname, address, blockchain, chainid, key)
+    return _walk(dbname, address, blockchain, chainid, key, fetch_all_pages, refresh, max_calls)
+
+
+def _cached_walk(dbname, address, blockchain, chainid, key):
+    def never(*args, **kwargs):
+        raise AssertionError("cache_only never downloads")
+
+    budget = CacheOnlyBudget()
+    source = Source(dbname, blockchain, chainid, key, never, budget=budget)
+    try:
+        collected = _is_collected(dbname, address, blockchain)
+        level1_rows = level1_from_db(dbname, address, blockchain) if collected else None
+    except decisions.DatabaseUnreadable:
+        return {**_new_result(), "cached": False}
+    if not collected:
+        level1_rows, level1_cut = level1_from_api(address, source)
+        if level1_cut:
+            return {**_new_result(), "cached": False}
+    result = find_created_contracts(address, level1_rows, chainid, key, never, source=source)
+    if any(d["code"] == "call_cap_reached" for d in result["decisions"]):
+        return {**_new_result(), "cached": False}
+    return {**result, "cached": True}
+
+
+def _walk(dbname, address, blockchain, chainid, key, fetch_all_pages, refresh, max_calls):
+    """Spending walk (S4): level 1 from stored data when the address was collected (no API
     call), from the API otherwise; deeper levels from the cache or the API. max_calls caps
     every download made answering this query (R16 S3), clamped to [1, MAX_CALLS_CEILING]."""
     fetch_all_pages = fetch_all_pages or api_client.fetch_all_pages
