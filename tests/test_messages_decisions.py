@@ -61,6 +61,8 @@ def seed_message_only(db, address=CENTRAL):
 def locked(db):
     """Hold an exclusive lock, like a collection write in progress."""
     connection = sqlite3.connect(db, timeout=0)
+    # INFO: WAL lets readers through a writer; rollback journal mode keeps this a lock readers hit
+    connection.execute("PRAGMA journal_mode=DELETE")
     connection.execute("BEGIN EXCLUSIVE")
     yield db
     connection.rollback()

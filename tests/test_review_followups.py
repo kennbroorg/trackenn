@@ -26,6 +26,8 @@ def locked(db, monkeypatch):
     real_connect = sqlite3.connect
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real_connect(*a, **{**k, "timeout": 0}))
     connection = real_connect(db, timeout=0)
+    # INFO: WAL lets readers through a writer; rollback journal mode keeps this a lock readers hit
+    connection.execute("PRAGMA journal_mode=DELETE")
     connection.execute("BEGIN EXCLUSIVE")
     yield db
     connection.rollback()

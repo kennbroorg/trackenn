@@ -16,7 +16,6 @@ import sys
 import time
 import json
 import logging
-import sqlite3
 import traceback
 import pandas as pd
 
@@ -26,6 +25,8 @@ import coloredlogs, logging
 # from core.eth import get_trx_from_addresses_opt, get_funders_creators, get_balance_and_gas, get_tags_labels
 from core import eth
 from core import bsc
+from core import db
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 # logger.setLevel(logging.DEBUG)
@@ -110,9 +111,15 @@ def apply_ofac_labels(connection):
 
 
 def reset_db(dbname):
-    """Delete the project DB. A missing DB is not an error, the next init creates it again."""
+    """Delete the project DB and its WAL side files. A missing DB is not an error, the next
+    init creates it again. A leftover -wal from the old DB must never meet the new one."""
     try:
         os.remove(dbname)
+        for suffix in ('-wal', '-shm'):
+            try:
+                os.remove(dbname + suffix)
+            except FileNotFoundError:
+                pass
     except FileNotFoundError:
         logger.info(f"Reset: {dbname} not found, nothing to delete")
         return {"msg": "Database not found, nothing to delete", "deleted": False, "error": False}
@@ -130,7 +137,7 @@ def event_stream_checking(config):
     log_format = '%(asctime)s %(name)s %(lineno)d %(levelname)s %(message)s'
     coloredlogs.install(level=config['level'], fmt=log_format, logger=logger)
 
-    # INFO: Defined before the try block: if sqlite3.connect() itself fails (e.g. the db
+    # INFO: Defined before the try block: if db_connect() itself fails (e.g. the db
     # path is unopenable), the except block below must not call .close() on an unbound name.
     connection = None
 
@@ -153,7 +160,8 @@ def event_stream_checking(config):
         data = json.dumps({"msg": f"{message}", "end": False, "error": False, "content": {}})
         yield f"data:{data}\n\n"
 
-        connection = sqlite3.connect(config['dbname'])
+        connection = db_connect(config['dbname'])
+        db.enable_wal(connection)
         cursor = connection.cursor()
         key = config['ethscan']
 
@@ -601,6 +609,10 @@ def event_stream_checking(config):
         data = json.dumps({"msg": f"{message}", "end": False, "error": False, "content": {}})
         yield f"data:{data}\n\n"
         apply_ofac_labels(connection)
+
+        # INFO: Indexes are written here, once per init pass, never when a collection starts:
+        #       a collection retried during a reset raced for the write lock (2026-12-02)
+        ensure_message_indexes(connection)
 
         # INFO: Getting data from DB
         message = "Getting cached info"

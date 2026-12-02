@@ -12,6 +12,7 @@ import sqlite3
 from contextlib import closing
 
 from core.decisions import DatabaseUnreadable, not_created_yet
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def get_decisions(dbname, address, blockchain="eth", endpoint=None):
         query, params = _QUERY_BY_ENDPOINT, (blockchain, address, endpoint)
 
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             cursor = connection.cursor()
             cursor.execute(query, params)
             rows = cursor.fetchall()

@@ -17,6 +17,7 @@ from contextlib import closing
 
 from core import cases, decisions, timeline
 from core.balances import to_int, to_units, track_unreadable
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def _persist(dbname, name, found):
     if not found:
         return
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
             decisions.persist_new(connection, ENDPOINT, name, None, found)
     except sqlite3.Error as error:
         logger.error("Case links: could not persist %d decisions for case %s: %s", len(found), name, error)
@@ -108,7 +109,7 @@ def get_links(dbname, name):
         return None
     unreadable = {}
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             others = cases.other_case_index(connection, name)
             shared = _shared_addresses(case, others)
             counterparties = _counterparties(connection, case, others, unreadable)

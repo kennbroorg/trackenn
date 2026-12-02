@@ -23,6 +23,7 @@ import coloredlogs
 
 from core import api_client
 from core.timestamps import epoch_ms
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 logger.propagate = False  # INFO: To prevent duplicates with flask
@@ -284,7 +285,7 @@ def event_stream_bsc(params):
         key = params['config'].get('ethscan') or params['config'].get('bscscan') or ''
         dbname = params['config']['dbname']
 
-        connection = sqlite3.connect(dbname)
+        connection = db_connect(dbname)
         cursor = connection.cursor()
 
         # INFO: Get blockchain param
@@ -1242,7 +1243,7 @@ def test_function_1(params):
     # Checking wallet and first trx
     dbname = params['config']['dbname']
     address = params.get('address')
-    connection = sqlite3.connect(dbname)
+    connection = db_connect(dbname)
 
     address = ('bsc', address, 'central')
     # trxs = get_trx_from_address(connection, address)
@@ -1260,7 +1261,7 @@ def test_function_2(params):
     # Checking wallet and first trx
     dbname = params['config']['dbname']
     address = params.get('address')
-    connection = sqlite3.connect(dbname)
+    connection = db_connect(dbname)
 
     address = ('bsc', address, 'central')
 

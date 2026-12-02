@@ -11,6 +11,7 @@ import sqlite3
 from contextlib import closing
 
 from core import decisions
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +135,7 @@ def store_case(dbname, case):
     Raises CaseAlreadyExists (409) without writing anything else, or DatabaseUnreadable
     if the DB cannot be opened for writing."""
     try:
-        connection = sqlite3.connect(f"file:{dbname}?mode=rwc", uri=True)
+        connection = db_connect(f"file:{dbname}?mode=rwc", uri=True)
     except sqlite3.Error as error:
         logger.error("Cases: investigation database unreadable: %s", error)
         raise decisions.DatabaseUnreadable(str(error)) from None
@@ -180,7 +181,7 @@ def _tables_exist(connection):
 
 def _open_readonly(dbname):
     try:
-        return sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)
+        return db_connect(f"file:{dbname}?mode=ro", uri=True)
     except sqlite3.Error as error:
         if decisions.not_created_yet(error, dbname):
             return None

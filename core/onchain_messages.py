@@ -11,6 +11,7 @@ import sqlite3
 from contextlib import closing
 
 from core.decisions import DatabaseUnreadable, not_created_yet
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def get_messages_and_skipped(dbname, address, blockchain="eth"):
     address = address.lower()
     # INFO: read-only URI never creates the file; a DB not initialised yet has no messages
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             cursor = connection.cursor()
             # INFO: two indexed lookups (idx_transactions_from_lower / idx_transactions_to_lower,
             #       core/misc.py ensure_message_indexes) combined with UNION, so SQLite does not

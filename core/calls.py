@@ -27,6 +27,7 @@ from contextlib import closing
 
 from core import api_client, decisions
 from core.onchain_messages import decode_message
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -390,7 +391,7 @@ class AbiCache:
         self.skipped_recent_failures = []
 
     def _connect(self):
-        connection = sqlite3.connect(f"file:{self.dbname}?mode=rw", uri=True)
+        connection = db_connect(f"file:{self.dbname}?mode=rw", uri=True)
         connection.execute(
             "CREATE TABLE IF NOT EXISTS t_abi_cache (blockChain text, address text, verified integer, "
             "abi text, fetched_at integer, UNIQUE(blockChain, address))")
@@ -493,7 +494,7 @@ class AbiCache:
 
 def _read_transactions(dbname, blockchain, address=None, tx_hash=None):
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             cursor = connection.cursor()
             if tx_hash:
                 cursor.execute(
