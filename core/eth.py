@@ -33,6 +33,7 @@ from core import api_client
 from core import decisions
 from core import token_classifier
 from core.timestamps import epoch_ms
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 # logger.propagate = False  # INFO: To prevent duplicates with flask
@@ -73,7 +74,7 @@ def drop_v2_method_columns(df):
 
 def sqldf(query, data_frames):
     # INFO: Replacement of pandasql.sqldf, run the query over the dataframes in an in-memory db
-    with closing(sqlite3.connect(":memory:")) as conn:
+    with closing(db_connect(":memory:")) as conn:
         for name, df in data_frames.items():
             # INFO: Same rule as pandasql, load index only if all levels are named
             df.to_sql(name, conn, index=not any(level is None for level in df.index.names))
@@ -226,9 +227,8 @@ def event_stream_ether(params):
         key = params["config"]["ethscan"]
         dbname = params["config"]["dbname"]
 
-        connection = sqlite3.connect(dbname)
+        connection = db_connect(dbname)
         cursor = connection.cursor()
-        misc.ensure_message_indexes(connection)
 
         # INFO: Get blockchain param
         if (params.get("network", "") == "") or (params.get("network", "") == "undefined"):
@@ -1345,7 +1345,7 @@ def recreate_db(params):
     # Checking wallet and first trx
     dbname = params["config"]["dbname"]
     address = params.get("address")
-    connection = sqlite3.connect(dbname)
+    connection = db_connect(dbname)
 
     address = ("eth", address, "central")
     # trxs = get_trx_from_address(connection, address)
@@ -1368,7 +1368,7 @@ def test_function_1(params):
     # Checking wallet and first trx
     dbname = params["config"]["dbname"]
     address = params.get("address")
-    connection = sqlite3.connect(dbname)
+    connection = db_connect(dbname)
 
     address = ("eth", address, "central")
     # trxs = get_trx_from_address(connection, address)
@@ -1398,7 +1398,7 @@ def test_function_2(params):
     # Checking wallet and first trx
     dbname = params["config"]["dbname"]
     address = params.get("address")
-    connection = sqlite3.connect(dbname)
+    connection = db_connect(dbname)
 
     address = ("eth", address, "central")
 

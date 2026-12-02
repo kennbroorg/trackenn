@@ -13,6 +13,7 @@ from contextlib import closing
 from decimal import Decimal, InvalidOperation
 
 from core import api_client, decisions
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ def _rows(conn, query, args):
 
 def _read(dbname, address, blockchain):
     try:
-        with closing(sqlite3.connect(dbname)) as conn:
+        with closing(db_connect(dbname)) as conn:
             args = (blockchain, address, address)
             data = {table: _rows(conn, query, args) for table, query in QUERIES.items()}
             data["tags"] = conn.execute(

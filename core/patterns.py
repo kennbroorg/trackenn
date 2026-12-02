@@ -35,6 +35,7 @@ from decimal import Decimal
 
 from core import api_client, calls, decisions
 from core.balances import to_int, to_units, track_unreadable
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ def _rows(cursor):
 
 def _read(dbname, address, blockchain):
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             return {
                 "t_transfers": _rows(connection.execute(
                     "SELECT hash, `from`, `to`, value, contractAddress, tokenSymbol, tokenDecimal "
@@ -224,7 +225,7 @@ def _resolve_function(dbname, blockchain, tx_hash):
     Reusing core.calls here instead of a network call is the cheap option: both the cache lookup
     and the signature match are pure, already-tested local lookups."""
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             row = connection.execute(
                 "SELECT `to`, input, methodId, functionName FROM t_transactions "
                 "WHERE blockChain = ? AND lower(hash) = ?", (blockchain, tx_hash.lower())).fetchone()
@@ -251,7 +252,7 @@ def _resolve_function(dbname, blockchain, tx_hash):
     selector = str(method_id) if method_id else "0x" + input_hex[2:10]
 
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             cached = connection.execute(
                 "SELECT verified, abi FROM t_abi_cache WHERE blockChain = ? AND address = ?",
                 (blockchain, str(to_contract or "").lower())).fetchone()
@@ -279,7 +280,7 @@ def _persist(dbname, address, blockchain, found):
     if not found:
         return
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
             decisions.persist_new(connection, ENDPOINT, address, blockchain, found)
     except sqlite3.Error as error:
         logger.error("Patterns: could not persist %d decisions for %s: %s", len(found), address, error)
@@ -354,7 +355,7 @@ class TxLogsCache:
         self.served = []
 
     def _connect(self):
-        connection = sqlite3.connect(f"file:{self.dbname}?mode=rw", uri=True)
+        connection = db_connect(f"file:{self.dbname}?mode=rw", uri=True)
         connection.execute(
             "CREATE TABLE IF NOT EXISTS t_tx_logs (blockChain text, hash text, logIndex integer, "
             "token text, `from` text, `to` text, value text, UNIQUE(blockChain, hash, logIndex))")

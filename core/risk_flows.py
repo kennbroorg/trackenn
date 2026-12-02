@@ -17,6 +17,7 @@ from decimal import Decimal
 
 from core import decisions
 from core.balances import to_int, track_unreadable
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def _parse_labels(raw):
 
 def _read(dbname, address, blockchain):
     try:
-        with closing(sqlite3.connect(dbname)) as conn:
+        with closing(db_connect(dbname)) as conn:
             # INFO: fixed single-line SQL literals; caller values are bound parameters only
             data = {
                 "t_transactions": _rows(conn.execute("SELECT hash, `from`, `to`, value, timeStamp, isError FROM t_transactions WHERE blockChain = ? AND (lower(`from`) = ? OR lower(`to`) = ?)", (blockchain, address, address))),  # noqa: E501
@@ -197,7 +198,7 @@ def _persist(dbname, address, blockchain, found):
     if not found:
         return
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
             decisions.persist_new(connection, ENDPOINT, address, blockchain, found)
     except sqlite3.Error as error:
         logger.error("Risk flows: could not persist %d decisions for %s: %s", len(found), address, error)

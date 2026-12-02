@@ -17,6 +17,8 @@ import yaml
 import json
 
 import inspect
+import contextlib
+import threading
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -173,8 +175,42 @@ def dev_routes_enabled():
     return os.environ.get("TRACKENN_DEV_ROUTES", "").strip() == "1"
 
 
+# INFO: Streams (init and collections) running now; /reset_db refuses while any runs,
+#       deleting the DB under an open connection lost a collection on 2026-12-02
+_streams_lock = threading.Lock()
+_streams = 0
+
+
+def streams_running():
+    return _streams
+
+
+@contextlib.contextmanager
+def active_stream():
+    global _streams
+    with _streams_lock:
+        _streams += 1
+    try:
+        yield
+    finally:
+        with _streams_lock:
+            _streams -= 1
+
+
+def tracked(generator):
+    """Count the stream as active until it ends, and turn an unhandled error into a final
+    error event: a dropped connection makes EventSource retry silently."""
+    with active_stream():
+        try:
+            yield from generator
+        except Exception as error:
+            logger.exception("Stream failed")
+            data = json.dumps({"msg": f"Error: {error}", "end": True, "error": True, "content": {}})
+            yield f"data:{data}\n\n"
+
+
 def event_stream(generator):
-    return StreamingResponse(generator, media_type='text/event-stream')
+    return StreamingResponse(tracked(generator), media_type='text/event-stream')
 
 
 def test_response(data):
@@ -535,6 +571,10 @@ def reset_investigation(request: Request):
     origin = request.headers.get('origin')
     if origin is not None and origin not in FRONT_ORIGINS:
         return JSONResponse({"msg": "Origin not allowed", "deleted": False, "error": True}, status_code=403)
+
+    if streams_running():
+        return JSONResponse({"msg": "An investigation is loading, wait for it to finish before resetting",
+                             "deleted": False, "error": True}, status_code=409)
 
     # HACK: Multiuser?
     result = misc.reset_db(get_config(request)['dbname'])

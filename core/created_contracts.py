@@ -18,6 +18,7 @@ from collections import deque
 from contextlib import closing
 
 from core import api_client, decisions
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ def level1_from_db(dbname, address, blockchain="eth"):
     address = address.lower()
     rows = []
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             cursor = connection.cursor()
             cursor.execute(
                 "SELECT hash, timeStamp, contractAddress FROM t_transactions "
@@ -115,7 +116,7 @@ class Source:
         self.incomplete_histories = []
 
     def _connect(self):
-        connection = sqlite3.connect(f"file:{self.dbname}?mode=rw", uri=True)
+        connection = db_connect(f"file:{self.dbname}?mode=rw", uri=True)
         connection.execute(
             "CREATE TABLE IF NOT EXISTS t_created_contracts_cache (blockChain text, address text, "
             "last_block integer, complete integer, fetched_at integer, rows text, "
@@ -405,7 +406,7 @@ def find_created_contracts(address, level1_rows, chainid, key, fetch_all_pages=N
 
 def _is_collected(dbname, address, blockchain):
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             row = connection.execute(
                 "SELECT 1 FROM t_blocks WHERE blockChain = ? AND lower(address) = ?",
                 (blockchain, address.lower()),

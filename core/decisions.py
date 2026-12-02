@@ -19,6 +19,7 @@ import time
 from contextlib import closing
 
 from core.api_client import redact
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def persist(dbname, endpoint, query_address, blockchain, decisions):
     if not decisions:
         return True
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS t_decisions (created_at integer, endpoint text, "
                 "query_address text, blockChain text, code text, scope text, rule text, "

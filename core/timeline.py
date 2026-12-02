@@ -43,6 +43,7 @@ from contextlib import closing
 from core import calls, cases, decisions, patterns, risk_flows
 from core.balances import _is_unreadable, to_int, to_units, track_unreadable
 from core.onchain_messages import decode_message, group_messages
+from core.db import connect as db_connect
 
 logger = logging.getLogger(__name__)
 
@@ -506,7 +507,7 @@ def _persist(dbname, name, found):
     if not found:
         return
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=rw", uri=True)) as connection:
             decisions.persist_new(connection, ENDPOINT, name, None, found)
     except sqlite3.Error as error:
         logger.error("Timeline: could not persist %d decisions for case %s: %s", len(found), name, error)
@@ -543,7 +544,7 @@ def get_timeline(dbname, name, kinds=None):
     unreadable = {}
     key_events, key_decisions = [], []
     try:
-        with closing(sqlite3.connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
+        with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             # INFO: R2-dead-parameter: labels are loaded once per network here and reused by
             # _key_events below (kept per network, never merged/overwritten across networks)
             labels_by_network = {}
