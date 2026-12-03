@@ -189,29 +189,35 @@ def _open_readonly(dbname):
         raise decisions.DatabaseUnreadable(str(error)) from None
 
 
+def _exists(connection, query, args):
+    """A case stored before any download has no investigation tables yet: a missing table
+    means "not there yet", not an unreadable database (decisions.not_created_yet)."""
+    try:
+        return connection.execute(query, args).fetchone() is not None
+    except sqlite3.OperationalError as error:
+        if not decisions.not_created_yet(error):
+            raise
+        return False
+
+
 def _downloaded(connection, address, blockchain):
-    row = connection.execute(
-        "SELECT 1 FROM t_address_detail WHERE address = ? AND blockChain = ?",
-        (address, blockchain)).fetchone()
-    return row is not None
+    return _exists(connection, "SELECT 1 FROM t_address_detail WHERE address = ? AND blockChain = ?",
+                   (address, blockchain))
 
 
 def _tx_in_transactions(connection, tx_hash, blockchain):
-    return connection.execute(
-        "SELECT 1 FROM t_transactions WHERE hash = ? AND blockChain = ?",
-        (tx_hash, blockchain)).fetchone() is not None
+    return _exists(connection, "SELECT 1 FROM t_transactions WHERE hash = ? AND blockChain = ?",
+                   (tx_hash, blockchain))
 
 
 def _tx_in_internals(connection, tx_hash, blockchain):
-    return connection.execute(
-        "SELECT 1 FROM t_internals WHERE hash = ? AND blockChain = ?",
-        (tx_hash, blockchain)).fetchone() is not None
+    return _exists(connection, "SELECT 1 FROM t_internals WHERE hash = ? AND blockChain = ?",
+                   (tx_hash, blockchain))
 
 
 def _tx_in_transfers(connection, tx_hash, blockchain):
-    return connection.execute(
-        "SELECT 1 FROM t_transfers WHERE hash = ? AND blockChain = ?",
-        (tx_hash, blockchain)).fetchone() is not None
+    return _exists(connection, "SELECT 1 FROM t_transfers WHERE hash = ? AND blockChain = ?",
+                   (tx_hash, blockchain))
 
 
 def _tx_stored(connection, tx_hash, blockchain):

@@ -271,6 +271,49 @@ def test_c7_unreadable_database_answers_503_on_every_endpoint(client, db):
     assert detail_response.status_code == 503
 
 
+def test_c7_corrupt_db_file_still_503_on_get_case_detail(client, tmp_path):
+    fresh = tmp_path / "fresh.db"
+    client.app.state.config = {**client.app.state.config, "dbname": str(fresh)}
+    assert client.post("/cases", json=minimal_body()).status_code == 201
+    fresh.write_bytes(b"not a sqlite database at all" * 100)
+
+    response = client.get("/cases/case-1")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Investigation database could not be read"
+
+
+# ---- C8: a case stored before any download, on a DB with only the case tables ----
+
+def test_c8_fresh_db_get_cases_list_answers_200_not_downloaded(client, tmp_path):
+    fresh = tmp_path / "fresh.db"
+    client.app.state.config = {**client.app.state.config, "dbname": str(fresh)}
+    assert client.post("/cases", json=minimal_body()).status_code == 201
+
+    response = client.get("/cases")
+
+    assert response.status_code == 200
+    assert response.json() == [{
+        "name": "case-1", "description": None, "addresses": 1, "transactions": 1,
+        "downloaded": 0}]
+
+
+def test_c8_fresh_db_get_case_detail_answers_200_not_downloaded_not_stored(client, tmp_path):
+    fresh = tmp_path / "fresh.db"
+    client.app.state.config = {**client.app.state.config, "dbname": str(fresh)}
+    assert client.post("/cases", json=minimal_body()).status_code == 201
+
+    response = client.get("/cases/case-1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["addresses"] == [{
+        "address": "0x" + "1" * 40, "role": "victim", "label": None, "network": "eth",
+        "downloaded": False}]
+    assert body["transactions"] == [{
+        "hash": "0x" + "a" * 64, "event": "seen", "network": "eth", "stored": False}]
+
+
 # ---- module-level validation unit tests ----
 
 def test_validate_case_rejects_non_mapping_body():
