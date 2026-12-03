@@ -2,6 +2,8 @@
 locked for minutes and lost the stored transactions. Connections wait for the lock,
 the DB runs in WAL mode, collections never write indexes on start, and a reset never
 deletes the DB under a running stream."""
+import fcntl
+import multiprocessing
 import sqlite3
 import threading
 import time
@@ -52,6 +54,27 @@ def test_init_puts_a_new_db_in_wal_mode(tmp_path):
 
     with closing(sqlite3.connect(path)) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+def test_enable_wal_returns_the_resulting_mode(db):
+    with closing(sqlite3.connect(db)) as connection:
+        assert core_db.enable_wal(connection) == "wal"
+
+
+def test_enable_wal_returns_the_mode_sqlite_actually_applies():
+    # INFO: SQLite refuses WAL for an in-memory db and silently keeps 'memory'
+    with closing(sqlite3.connect(":memory:")) as connection:
+        assert core_db.enable_wal(connection) == "memory"
+
+
+def test_init_warns_in_the_stream_when_wal_is_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(core_db, "enable_wal", lambda connection: "memory")
+    path = tmp_path / "new.db"
+
+    events = list(misc.event_stream_checking({**CONFIG, "dbname": str(path), "action": "init"}))
+
+    assert any("WAL mode unavailable (journal_mode=memory)" in event for event in events)
+    assert all('"error": true' not in event for event in events)
 
 
 def test_init_puts_an_existing_db_in_wal_mode_and_keeps_its_data(db):
@@ -147,6 +170,42 @@ def test_reset_deletes_the_wal_files_too(db):
 
     assert result == {"msg": "Database deleted", "deleted": True, "error": False}
     assert not db.exists() and not wal.exists() and not shm.exists()
+
+
+def _hold_shared_lock(lock_path, ready, release):
+    import os
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    ready.set()
+    release.wait()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
+def test_reset_is_refused_while_another_process_holds_the_stream_lock(client, db):
+    ready = multiprocessing.Event()
+    release = multiprocessing.Event()
+    lock_path = app_module.stream_lock_path(str(db))
+    proc = multiprocessing.Process(target=_hold_shared_lock, args=(lock_path, ready, release))
+    proc.start()
+    try:
+        assert ready.wait(5)
+
+        response = client.post("/reset_db", headers={"Origin": FRONT_ORIGIN})
+
+        assert response.status_code == 409
+        assert response.json() == {"msg": "An investigation is loading, wait for it to finish before resetting",
+                                   "deleted": False, "error": True}
+        assert db.exists()
+    finally:
+        release.set()
+        proc.join(5)
+
+    response = client.post("/reset_db", headers={"Origin": FRONT_ORIGIN})
+
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+    assert not db.exists()
 
 
 def test_a_stream_that_crashes_ends_with_an_error_event_instead_of_dropping_the_connection():

@@ -135,6 +135,22 @@ def test_cl4_undownloaded_addresses_leave_links_partial(client, db):
 
 # ---- CL5: errors, no writes except decisions, idempotent ----
 
+def test_cl5_fresh_db_answers_200_with_empty_links_and_links_partial(client, tmp_path):
+    fresh = tmp_path / "fresh.db"
+    client.app.state.config = {**client.app.state.config, "dbname": str(fresh)}
+    two_cases(client)
+
+    response = links(client, "case-a")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["shared_addresses"] == []
+    assert body["counterparties"] == []
+    partial = [d for d in body["decisions"] if d["code"] == "links_partial"]
+    assert len(partial) == 1
+    assert partial[0]["details"] == {"addresses": [A1, A2]}
+
+
 def test_cl5_unknown_case_is_404(client, db):
     response = links(client, "nope")
     assert response.status_code == 404

@@ -161,7 +161,12 @@ def event_stream_checking(config):
         yield f"data:{data}\n\n"
 
         connection = db_connect(config['dbname'])
-        db.enable_wal(connection)
+        journal_mode = db.enable_wal(connection)
+        if journal_mode != "wal":
+            message = f"WAL mode unavailable (journal_mode={journal_mode}): reads may wait for writers"
+            logger.warning(message)
+            data = json.dumps({"msg": f"{message}", "end": False, "error": False, "content": {}})
+            yield f"data:{data}\n\n"
         cursor = connection.cursor()
         key = config['ethscan']
 

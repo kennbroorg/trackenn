@@ -108,14 +108,16 @@ def get_links(dbname, name):
     if case is None:
         return None
     unreadable = {}
+    shared, counterparties = [], []
     try:
         with closing(db_connect(f"file:{dbname}?mode=ro", uri=True)) as connection:
             others = cases.other_case_index(connection, name)
             shared = _shared_addresses(case, others)
             counterparties = _counterparties(connection, case, others, unreadable)
     except sqlite3.Error as error:
-        logger.error("Case links: investigation database unreadable: %s", error)
-        raise decisions.DatabaseUnreadable(str(error)) from None
+        if not decisions.not_created_yet(error):
+            logger.error("Case links: investigation database unreadable: %s", error)
+            raise decisions.DatabaseUnreadable(str(error)) from None
 
     found = []
     undownloaded = sorted(entry["address"] for entry in case["addresses"] if not entry["downloaded"])

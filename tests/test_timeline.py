@@ -342,6 +342,21 @@ def test_tl6_unreadable_database_is_503(client, db):
     assert response.status_code == 503
 
 
+def test_tl6_fresh_db_answers_200_with_timeline_partial_and_no_events(client, tmp_path):
+    fresh = tmp_path / "fresh.db"
+    client.app.state.config = {**client.app.state.config, "dbname": str(fresh)}
+    post_case(client, addresses=[{"address": ATTACKER, "role": "attacker"}])
+
+    response = timeline(client, "case-1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["events"] == []
+    partial = [d for d in body["decisions"] if d["code"] == "timeline_partial"]
+    assert len(partial) == 1
+    assert partial[0]["details"] == {"addresses": [ATTACKER]}
+
+
 def test_tl6_kinds_filter_returns_only_requested_kinds(client, db):
     label(db, MIXER, "Some Mixer", ["ethereum-mixer"])
     post_case(client, addresses=[{"address": ATTACKER, "role": "attacker"},
