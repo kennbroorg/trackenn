@@ -56,3 +56,7 @@ documents/
 front/
 .front-tmp.*/
 !examples/cases/*.yaml
+
+# Design mockups (gentle-design), kept locally only
+design/
+*.db.streams

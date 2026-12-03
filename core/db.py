@@ -16,5 +16,8 @@ def connect(database, **kwargs):
 
 
 def enable_wal(connection):
-    """Persistent: stored in the file, so it holds for every later connection."""
-    connection.execute("PRAGMA journal_mode=WAL")
+    """Persistent: stored in the file, so it holds for every later connection. SQLite can
+    refuse WAL (e.g. an in-memory db, or some network filesystems) and silently keep
+    another mode, so the caller gets the mode actually applied back to decide what to do."""
+    mode, = connection.execute("PRAGMA journal_mode=WAL").fetchone()
+    return mode.lower()

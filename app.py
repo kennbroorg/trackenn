@@ -18,6 +18,7 @@ import json
 
 import inspect
 import contextlib
+import fcntl
 import threading
 
 import uvicorn
@@ -176,7 +177,12 @@ def dev_routes_enabled():
 
 
 # INFO: Streams (init and collections) running now; /reset_db refuses while any runs,
-#       deleting the DB under an open connection lost a collection on 2026-12-02
+#       deleting the DB under an open connection lost a collection on 2026-12-02. The
+#       in-process counter alone misses streams from another backend process on the
+#       same DB file, so every active stream also holds a POSIX advisory shared lock
+#       (flock) on a lock file next to the DB; /reset_db tries a non-blocking exclusive
+#       lock on the same file, which fails while any process (this one or another) holds
+#       the shared lock. The lock file itself is never deleted by reset.
 _streams_lock = threading.Lock()
 _streams = 0
 
@@ -185,14 +191,39 @@ def streams_running():
     return _streams
 
 
+def stream_lock_path(dbname):
+    return f"{dbname}.streams"
+
+
+def _open_stream_lock(dbname=None):
+    """The cross-process lock is best effort: without a config or a writable DB directory
+    the in-process counter still guards this backend, and the stream must not fail for it."""
+    if dbname is None:
+        dbname = (getattr(app.state, 'config', None) or {}).get('dbname')
+    if not dbname:
+        return None
+    try:
+        return os.open(stream_lock_path(dbname), os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError as error:
+        logger.warning("Stream lock file unavailable, only this process is guarded: %s", error)
+        return None
+
+
 @contextlib.contextmanager
 def active_stream():
     global _streams
     with _streams_lock:
         _streams += 1
+    fd = None
     try:
+        fd = _open_stream_lock()
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_SH)
         yield
     finally:
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
         with _streams_lock:
             _streams -= 1
 
@@ -590,14 +621,30 @@ def reset_investigation(request: Request):
     if origin is not None and origin not in FRONT_ORIGINS:
         return JSONResponse({"msg": "Origin not allowed", "deleted": False, "error": True}, status_code=403)
 
-    # INFO: Check and delete under the same lock a stream takes to start, so none starts in between
+    # INFO: Check and delete under the same lock a stream takes to start, so none starts in between.
+    # The in-process counter only sees this process' own streams; the exclusive attempt on the
+    # shared stream lock file also refuses while another backend process has one running.
+    dbname = get_config(request)['dbname']
     with _streams_lock:
         if _streams:
             return JSONResponse({"msg": "An investigation is loading, wait for it to finish before resetting",
                                  "deleted": False, "error": True}, status_code=409)
 
-        # HACK: Multiuser?
-        result = misc.reset_db(get_config(request)['dbname'])
+        fd = _open_stream_lock(dbname)
+        try:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return JSONResponse({"msg": "An investigation is loading, wait for it to finish before resetting",
+                                         "deleted": False, "error": True}, status_code=409)
+
+            # HACK: Multiuser?
+            result = misc.reset_db(dbname)
+        finally:
+            if fd is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
     return JSONResponse(result, status_code=500 if result['error'] else 200)
 
 
