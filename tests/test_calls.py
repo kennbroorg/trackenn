@@ -128,7 +128,7 @@ def test_r3_001_named_param_function_name_decodes_by_stripped_types(client, db):
     assert call["source"] == "etherscan"
     assert call["function"] == "transfer(address _to, uint256 _value)"
     assert call["params"][0] == {"type": "address", "value": USDC}
-    assert call["params"][1] == {"type": "uint256", "value": 1000}
+    assert call["params"][1] == {"type": "uint256", "value": "1000"}
 
 
 # 0x42842e0e has a single unambiguous pinned signature, unlike 0xa9059cbb (see R2-specificity below)
@@ -229,7 +229,7 @@ def test_k4_verified_contract_abi_decodes_and_second_query_is_cached(client, db)
     assert call["function"] == "transfer(address,uint256)"
     assert call["source"] == "abi"
     assert call["params"][0] == {"type": "address", "value": USDC}
-    assert call["params"][1] == {"type": "uint256", "value": 1000}
+    assert call["params"][1] == {"type": "uint256", "value": "1000"}
 
     second_fetch = FakeAbiFetch({USDC: ("verified", USDC_ABI)})
     second = calls.get_calls(str(db), "eth", chainid=api_client.ETH_CHAIN_ID, key="K", address=CENTRAL,
@@ -595,12 +595,12 @@ def test_decode_static_address():
 
 def test_decode_static_uint256():
     raw_word = bytes.fromhex(word(123456))
-    assert calls.decode_static("uint256", raw_word) == 123456
+    assert calls.decode_static("uint256", raw_word) == "123456"
 
 
 def test_decode_static_negative_int():
     raw_word = (-5 & (2**256 - 1)).to_bytes(32, "big")
-    assert calls.decode_static("int256", raw_word) == -5
+    assert calls.decode_static("int256", raw_word) == "-5"
 
 
 def test_decode_static_bool_true_and_false():
@@ -630,3 +630,11 @@ def test_keccak256_known_vectors():
 def test_keccak256_transfer_selector_matches_the_real_one():
     selector = calls.keccak256(b"transfer(address,uint256)")[:4].hex()
     assert selector == "a9059cbb"
+
+
+def test_int_params_are_decimal_strings_so_large_values_survive_json_in_javascript():
+    # INFO: JS JSON.parse loses precision above 2**53; a wei amount is far beyond it
+    from core.calls import decode_static
+    big = 10**30 + 7
+    assert decode_static("uint256", big.to_bytes(32, "big")) == str(big)
+    assert decode_static("int256", ((1 << 256) - 5).to_bytes(32, "big")) == "-5"

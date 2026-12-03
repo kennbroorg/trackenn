@@ -198,11 +198,13 @@ def decode_static(param_type, word):
         return "0x" + word[-20:].hex()
     if param_type == "bool":
         return int.from_bytes(word, "big") != 0
+    # INFO: integers as decimal strings: JavaScript's JSON.parse loses precision above 2**53,
+    #       and token amounts in wei are far beyond it (same convention as /balances amounts)
     if param_type.startswith("uint"):
-        return int.from_bytes(word, "big")
+        return str(int.from_bytes(word, "big"))
     if param_type.startswith("int"):
         value = int.from_bytes(word, "big")
-        return value - (1 << 256) if value >= (1 << 255) else value
+        return str(value - (1 << 256) if value >= (1 << 255) else value)
     if param_type.startswith("bytes"):
         length = int(param_type[len("bytes"):]) if len(param_type) > len("bytes") else 32
         return "0x" + word[:length].hex()
