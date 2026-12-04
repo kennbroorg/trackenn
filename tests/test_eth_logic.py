@@ -125,12 +125,19 @@ def test_new_address_stores_collected_data(db, explorer, stream, chain, coin, co
 def test_new_address_tags_wallets_contracts_and_funders(db, explorer, stream, chain, coin, coin_name, api_actions):
     collect(stream, db, chain)
 
+    # CURRENT: bsc keeps its own input-not-empty heuristic (core/bsc.py, out of scope for
+    # odd/tasks/address-kind.md T2). On eth, wallet/contract/unknown now comes from
+    # core.address_kind.classify_addresses (S2): the empty contractAddress of plain trxs and
+    # FRIEND (a plain ETH recipient with no stored signing or contract evidence) are
+    # "unknown", never defaulted to "wallet".
+    empty_tag = "unknown" if chain == "eth" else "wallet"
+    friend_tag = "unknown" if chain == "eth" else "wallet"
     assert rows(db, "SELECT blockChain, address, tag FROM t_tags ORDER BY address, tag") == [
-        (chain, "", "wallet"),  # CURRENT: the empty contractAddress of plain trxs is tagged as a wallet
+        (chain, "", empty_tag),
         (chain, CENTRAL, "central"),
         (chain, CENTRAL, "path"),
         (chain, CENTRAL, "wallet"),
-        (chain, FRIEND, "wallet"),
+        (chain, FRIEND, friend_tag),
         (chain, TOKEN, "contract"),
         (chain, FUNDER, "funder"),
         (chain, FUNDER, "wallet"),
@@ -153,7 +160,10 @@ def test_star_graph_list_and_stats(db, explorer, stream, chain, coin, coin_name,
         ("0xt3", "internals", (T0 + 180) * 1000),
         ("0xt4", "transfers", (T0 + 240) * 1000),
     ]
-    stat_wal = 3 if chain == "eth" else 4  # CURRENT: bsc counts one more wallet than eth for the same data
+    # CURRENT: bsc keeps its own heuristic (out of scope, counts one more wallet: FRIEND).
+    # On eth, FRIEND has no stored signing or contract evidence and is "unknown" (S2), so it
+    # is never counted in stat_wal or stat_con (S5).
+    stat_wal = 2 if chain == "eth" else 4
     assert content["stat"] == {"stat_trx": 3, "stat_int": 1, "stat_tra": 1, "stat_wal": stat_wal, "stat_tot": 5,
                                "stat_con": 1, "stat_err": 0, "stat_coo": 1}
 
@@ -182,7 +192,9 @@ def test_complex_graph_classifies_nodes_and_links(db, explorer):
     assert links(content) == sorted([(FUNDER, CENTRAL), (CENTRAL, FRIEND), (TOKEN, CENTRAL), (FRIEND, CENTRAL)])
     assert [row["timeStamp"] for row in json.loads(content["list"])] == \
         [(T0 + 60) * 1000, (T0 + 120) * 1000, (T0 + 180) * 1000, (T0 + 180) * 1000, (T0 + 240) * 1000]
-    assert content["stat"] == {"stat_tot": 5, "stat_trx": 3, "stat_tra": 1, "stat_err": 0, "stat_int": 1, "stat_wal": 3,
+    # INFO: same classifier as Star (S1): FRIEND has no stored signing or contract evidence
+    # and is "unknown", never counted in stat_wal or stat_con (S2/S5).
+    assert content["stat"] == {"stat_tot": 5, "stat_trx": 3, "stat_tra": 1, "stat_err": 0, "stat_int": 1, "stat_wal": 2,
                                "stat_con": 1, "stat_coo": 0, "stat_nft": 0, "stat_mul": 0}
 
 
