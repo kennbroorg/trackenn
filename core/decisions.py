@@ -52,6 +52,9 @@ CODES = {
     "timeline_partial": "Some case addresses were never downloaded; their events can be missing",
     "links_partial": "Some case addresses were never downloaded; their links to other cases can be missing",
     "key_tx_unstored": "A case key transaction has no stored data; only its recorded event is shown",
+    "kind_conflict": "An address signed a transaction and also has contract creation/verification"
+                     " evidence; kept as contract, never silently resolved",
+    "kind_unknown": "Some addresses have no stored signing or contract evidence",
 }
 
 
