@@ -46,6 +46,7 @@ from core import balances
 from core import risk_flows
 from core import calls
 from core import patterns
+from core import address_kind_verify
 from core import case_links, cases
 from core import timeline
 
@@ -511,6 +512,37 @@ def get_patterns(request: Request):
     except decisions.DatabaseUnreadable:
         raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
     return JSONResponse(result)
+
+
+@app.get('/address-kind')
+def get_address_kind(request: Request):
+    params = query_params(request)
+    require_params(params, ('address',))
+    network = params.get('network', 'eth')
+    if network != 'eth':
+        raise HTTPException(status_code=400, detail="Invalid 'network' value: use eth")
+    config = get_config(request)
+    verify = params.get('verify', 'false').lower() == 'true'
+    if not verify:
+        try:
+            result = address_kind_verify.get_report(config['dbname'], network)
+        except decisions.DatabaseUnreadable:
+            raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+        return JSONResponse({'address': params['address'], **result})
+
+    max_addresses = address_kind_verify.DEFAULT_MAX_UNKNOWN
+    if params.get('max'):
+        max_addresses = _parse_positive_int(params['max'], 'max', minimum=1)
+    chainid = api_client.ETH_CHAIN_ID
+    key = config['ethscan']
+    with active_stream():
+        try:
+            result = address_kind_verify.verify_unknown(
+                config['dbname'], network, chainid, key, max_addresses=max_addresses)
+        except decisions.DatabaseUnreadable:
+            raise HTTPException(status_code=503, detail="Investigation database could not be read") from None
+    decisions.persist(config['dbname'], address_kind_verify.ENDPOINT, params['address'], network, result['decisions'])
+    return JSONResponse({'address': params['address'], **result})
 
 
 @app.post('/cases')
