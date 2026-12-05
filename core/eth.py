@@ -29,6 +29,7 @@ from termcolor import colored  # pyright: ignore
 import coloredlogs  # pyright: ignore
 
 from core import misc
+from core import address_kind
 from core import api_client
 from core import decisions
 from core import token_classifier
@@ -1807,23 +1808,12 @@ def db_store_tagging_opt(connection, address, trxs, transfers, internals, nfts, 
 
     df_addresses = pd.DataFrame(addresses.unique(), columns=["address"])
     df_addresses["blockChain"] = "eth"
-    df_addresses["tag"] = "wallet"
 
-    # Detect contracts
-    # FIX: This should be more complex
-    # - If address is contract, determine contract to contract (?)
-    contracts = pd.concat([
-        df_t.loc[(df_t["input"] != "0x") & (df_t["from"] != address), "from"],
-        df_t.loc[(df_t["input"] != "0x") & (df_t["to"] != address), "to"],
-        # df_t.loc[df_t['input'] != '', 'to'],
-        df_f["contractAddress"].dropna(),
-        df_n["contractAddress"].dropna(),
-        df_m["contractAddress"].dropna(),
-    ]).unique()
-
-    # TODO: NTFs and Multitoken should be separated and tagged like "contract nft" and "contract multitoken" respectively
-
-    df_addresses.loc[df_addresses["address"].isin(contracts), "tag"] = "contract"
+    # INFO: odd/tasks/address-kind.md T2 S1/S2 - wallet/contract/unknown comes from the
+    # evidence-based classifier (core/address_kind.py), never from input-not-empty guessing
+    # (S2: no evidence is "unknown", never defaulted to "contract").
+    kinds = address_kind.classify_addresses(connection, df_addresses["address"].tolist(), blockchain="eth")
+    df_addresses["tag"] = df_addresses["address"].map(lambda addr: kinds[addr.lower()]["kind"])
 
     # INFO: Funders or creators
     # TODO: Evaluate type to distinguish Funders and creators
@@ -2319,6 +2309,14 @@ def store_nodes_links_db(conn, address_central, params=[], df_trx=[], df_int=[],
     links_db = [lk[0] for lk in links_sql]
     # print(links_db)
 
+    # INFO: odd/tasks/address-kind.md T2 S1/S5 - wallet/contract/unknown comes from the same
+    # evidence-based classifier Star uses (core/address_kind.py), via the kind already written
+    # to t_tags by db_store_tagging_opt; `contract` is kept as a parameter for the many call
+    # sites below but is no longer used to decide the kind (S1: one classifier, same kind in
+    # both modes). The central address keeps its current handling (always "wallet" here).
+    df_kinds = pd.read_sql_query("SELECT address, tag FROM t_tags WHERE tag IN ('wallet', 'contract', 'unknown')", conn)
+    kinds_dict = pd.Series(df_kinds["tag"].values, index=df_kinds["address"]).to_dict()
+
     # INFO: Auxiliar function to add nodes to dict
     def add_nodes(address, tag, label, contract=False):
         nonlocal nodes  # HACK: It is not local to this function
@@ -2327,12 +2325,12 @@ def store_nodes_links_db(conn, address_central, params=[], df_trx=[], df_int=[],
         nonlocal stat_con  # HACK: It is not local to this function
 
         if address not in nodes:
-            if contract:
-                tag.append("contract")
-                stat_con += 1
-            else:
-                tag.append("wallet")
+            kind = "wallet" if address == address_central else kinds_dict.get(address, "unknown")
+            tag.append(kind)
+            if kind == "wallet":
                 stat_wal += 1
+            elif kind == "contract":
+                stat_con += 1
 
             nodes[address] = {"id": address, "address": address, "tag": tag, "label": label}
         return True
