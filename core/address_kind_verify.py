@@ -127,8 +127,9 @@ def _check_batch(chainid, key, batch, fetch):
 
 def _persist_verified(connection, blockchain, address, kind):
     """Writes the verified kind with source='explorer' (never overwritten again by local
-    evidence, S4), and mirrors it into t_tags and t_nodes_classification so both graph modes
-    show it on their next read without recomputing."""
+    evidence, S4), and mirrors it into t_tags and t_nodes_classification (core.address_kind.
+    sync_tag_and_classification, S9) so both graph modes show it on their next read without
+    recomputing."""
     address_kind._ensure_table(connection)
     now = int(time.time())
     connection.execute(
@@ -138,29 +139,7 @@ def _persist_verified(connection, blockchain, address, kind):
         "evidence = excluded.evidence, source = excluded.source, updated_at = excluded.updated_at",
         (blockchain, address, kind, json.dumps(["explorer_getcontractcreation"]), now))
 
-    connection.execute(
-        "DELETE FROM t_tags WHERE blockChain = ? AND lower(address) = ? AND tag = 'unknown'",
-        (blockchain, address))
-    connection.execute(
-        "INSERT OR IGNORE INTO t_tags (blockChain, address, tag) VALUES (?, ?, ?)",
-        (blockchain, address, kind))
-
-    # INFO: same merge pattern as core/eth.py apply_classifier_tags (~1463): the frozen JSON
-    # tag list is only ever updated in place, 'unknown' dropped and the verified kind added.
-    row = connection.execute(
-        "SELECT tag FROM t_nodes_classification WHERE address = ?", (address,)).fetchone()
-    if row:
-        try:
-            existing = json.loads(row[0])
-        except (TypeError, ValueError):
-            existing = []
-        updated = [tag for tag in existing if tag != "unknown"]
-        if kind not in updated:
-            updated.append(kind)
-        if updated != existing:
-            connection.execute(
-                "UPDATE t_nodes_classification SET tag = ? WHERE address = ?",
-                (json.dumps(updated), address))
+    address_kind.sync_tag_and_classification(connection, blockchain, address, kind)
 
 
 def verify_unknown(dbname, blockchain, chainid, key, max_addresses=DEFAULT_MAX_UNKNOWN, fetch=None):
