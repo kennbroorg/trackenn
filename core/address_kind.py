@@ -132,11 +132,55 @@ def _ensure_table(connection):
         "UNIQUE(blockChain, address))")
 
 
+GRAPH_KINDS = ("wallet", "contract", "unknown")
+
+
+def sync_tag_and_classification(connection, blockchain, address, kind):
+    """S9: write the single current kind tag for `address` -- delete its other
+    wallet/contract/unknown rows in t_tags, insert the current one, and update its
+    t_nodes_classification JSON list in place (stale kind dropped, current kind added).
+    Never touches any other tag (central, path, funder, spam/phishing, labels).
+
+    Shared by the download path (db_store_tagging_opt), the cached reclassify path
+    (reclassify_stored, S10) and the explorer verification path (address_kind_verify,
+    generalizing its former _persist_verified), so there is one place that keeps t_tags
+    and t_nodes_classification in sync with a classified kind.
+    """
+    placeholders = ",".join("?" for _ in GRAPH_KINDS)
+    connection.execute(
+        f"DELETE FROM t_tags WHERE blockChain = ? AND lower(address) = ? AND tag IN ({placeholders}) "
+        "AND tag != ?",
+        (blockchain, address, *GRAPH_KINDS, kind))
+    connection.execute(
+        "INSERT OR IGNORE INTO t_tags (blockChain, address, tag) VALUES (?, ?, ?)",
+        (blockchain, address, kind))
+
+    row = connection.execute(
+        "SELECT tag FROM t_nodes_classification WHERE lower(address) = ?", (address,)).fetchone()
+    if row:
+        try:
+            existing = json.loads(row[0])
+        except (TypeError, ValueError):
+            existing = []
+        updated = [tag for tag in existing if tag not in GRAPH_KINDS]
+        updated.append(kind)
+        if updated != existing:
+            connection.execute(
+                "UPDATE t_nodes_classification SET tag = ? WHERE lower(address) = ?",
+                (json.dumps(updated), address))
+
+
 def _persist_kinds(connection, blockchain, entries):
     """S4: upsert per address, never downgrading a stored contract/wallet to unknown, and
-    never overwriting an explorer-verified row (source="explorer", T4) with local evidence."""
+    never overwriting an explorer-verified row (source="explorer", T4) with local evidence.
+
+    Returns {address: final_kind} (the row's kind after this upsert, which is the explorer
+    kind when one is already stored, never entry["kind"] blindly) so the caller can sync
+    t_tags/t_nodes_classification (S9) with what actually ended up in t_address_kind.
+    """
     _ensure_table(connection)
     now = int(time.time())
+    final_kinds = {}
     for address, entry in entries.items():
         existing = connection.execute(
             "SELECT kind, evidence, source FROM t_address_kind WHERE blockChain = ? AND address = ?",
@@ -146,11 +190,13 @@ def _persist_kinds(connection, blockchain, entries):
                 "INSERT INTO t_address_kind (blockChain, address, kind, evidence, source, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (blockchain, address, entry["kind"], json.dumps(entry["evidence"]), "local", now))
+            final_kinds[address] = entry["kind"]
             continue
 
         existing_kind, existing_evidence_raw, existing_source = existing
         if existing_source == "explorer":
-            continue  # INFO: a verified kind is never overwritten by local evidence (S4)
+            final_kinds[address] = existing_kind  # INFO: a verified kind is never overwritten by local evidence (S4)
+            continue
 
         try:
             existing_evidence = json.loads(existing_evidence_raw)
@@ -162,6 +208,8 @@ def _persist_kinds(connection, blockchain, entries):
             "UPDATE t_address_kind SET kind = ?, evidence = ?, updated_at = ? "
             "WHERE blockChain = ? AND address = ?",
             (merged_kind, json.dumps(merged_evidence), now, blockchain, address))
+        final_kinds[address] = merged_kind
+    return final_kinds
 
 
 def classify_addresses(conn, addresses, blockchain="eth"):
@@ -193,7 +241,9 @@ def classify_addresses(conn, addresses, blockchain="eth"):
             "defaulted to contract", {"count": unknown_count}))
 
     try:
-        _persist_kinds(conn, blockchain, entries)
+        final_kinds = _persist_kinds(conn, blockchain, entries)
+        for address, kind in final_kinds.items():
+            sync_tag_and_classification(conn, blockchain, address, kind)
         conn.commit()
     except sqlite3.Error as error:
         conn.rollback()
@@ -204,3 +254,37 @@ def classify_addresses(conn, addresses, blockchain="eth"):
            for address, entry in entries.items()},
         "decisions": found_decisions,
     }
+
+
+def reclassify_stored(conn, blockchain="eth"):
+    """S10: reclassify every address of a stored graph with zero explorer calls.
+
+    Reads the addresses already tagged wallet/contract/unknown in t_tags (the graph's own
+    node set) plus every address with a t_nodes_classification row (so a graph predating the
+    classifier, with its kinds only in t_nodes_classification's frozen JSON list, is covered
+    too), then runs classify_addresses over all of them -- one pass of SQL over already-stored
+    tables, no download. classify_addresses persists through t_address_kind and syncs t_tags/
+    t_nodes_classification (S9) for every address, so stale duplicate kind rows (the old
+    INSERT-OR-IGNORE-only bug, L9) collapse to one on this single call. Run on the cached read
+    path (event_stream_ether's "Exist information in db" branch) before either graph is built,
+    cheap enough for every read.
+    """
+    try:
+        tag_rows = conn.execute(
+            "SELECT DISTINCT address FROM t_tags WHERE blockChain = ? AND tag IN ('wallet', 'contract', 'unknown')",
+            (blockchain,)).fetchall()
+    except sqlite3.OperationalError as error:
+        if not decisions.not_created_yet(error):
+            raise
+        tag_rows = []
+    try:
+        node_rows = conn.execute("SELECT DISTINCT address FROM t_nodes_classification").fetchall()
+    except sqlite3.OperationalError as error:
+        if not decisions.not_created_yet(error):
+            raise
+        node_rows = []
+
+    addresses = sorted({row[0].lower() for row in tag_rows} | {row[0].lower() for row in node_rows})
+    if not addresses:
+        return {"decisions": []}
+    return classify_addresses(conn, addresses, blockchain=blockchain)

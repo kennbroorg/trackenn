@@ -1136,6 +1136,19 @@ def event_stream_ether(params):
             except Exception:
                 logger.warning("Token classifier failed on cached data for %s", address, exc_info=True)
 
+            # INFO: odd/tasks/address-kind.md T6 S10 - a stored graph can predate the
+            # wallet/contract/unknown classifier, or carry the pre-S9 bug where a re-tag added
+            # a second kind row next to a stale one (L9): reclassify every address of the
+            # graph here, zero explorer calls, before either graph builder reads t_tags/
+            # t_nodes_classification, so Star and Complex agree without a re-download.
+            tic = time.perf_counter()
+            try:
+                address_kind.reclassify_stored(connection, blockchain=blockchain)
+            except Exception:
+                logger.warning("Address kind reclassify failed on cached data for %s", address, exc_info=True)
+            toc = time.perf_counter()
+            logger.info(f"Time to reclassify stored address kinds {toc - tic:0.4f} seconds")
+
             # TODO: Add contract validation (Read the HACK comment)
 
             # Validate if all trxs are collected
@@ -2051,8 +2064,14 @@ def get_trx_from_addresses_opt(conn, address_central):
         for address in [from_address, to_address]:
             if address not in nodes:
                 tag = tags_dict.get(address, [])  # Get tag
-                stat_wal += "wallet" in tag
-                stat_con += "contract" in tag
+                # INFO: odd/tasks/address-kind.md T6 S11 - a drawn node is counted once by its
+                # single kind (contract wins over wallet, same rank as core.address_kind), never
+                # once per membership test (the old "wallet" in tag / "contract" in tag bug
+                # double-counted an address a stale t_tags row still carried both kinds for).
+                if "contract" in tag:
+                    stat_con += 1
+                elif "wallet" in tag:
+                    stat_wal += 1
                 label = labels_dict.get(address, [])  # Get label
                 nodes[address] = {
                     "id": address,
@@ -2399,8 +2418,11 @@ def store_nodes_links_db(conn, address_central, params=[], df_trx=[], df_int=[],
 
     data_frames = {"df_trx": df_trx, "df_int": df_int, "df_trf": df_trf, "df_nft": df_nft, "df_mul": df_mul}
 
-    # INFO: Tagging: Here exclude wallets and contracts
-    df_tags = pd.read_sql_query("SELECT address, tag FROM t_tags WHERE tag NOT IN ('wallet', 'contract')", conn)
+    # INFO: Tagging: Here exclude wallet/contract/unknown kinds (odd/tasks/address-kind.md
+    # T6 S9/S11); add_nodes below appends the current kind from kinds_dict, so leaving any of
+    # the three here would carry it twice into a node's tag list.
+    df_tags = pd.read_sql_query(
+        "SELECT address, tag FROM t_tags WHERE tag NOT IN ('wallet', 'contract', 'unknown')", conn)
     tags_grouped = df_tags.groupby("address")["tag"].apply(list).reset_index(name="tags")
     tags_dict = pd.Series(tags_grouped.tags.values, index=tags_grouped.address).to_dict()
 
@@ -3868,6 +3890,14 @@ def get_nodes_links_bd(conn, address_central, params=[]):
     df_nodes = pd.read_sql_query(query, conn)
     df_nodes["tag"] = df_nodes["tag"].apply(json.loads)
     df_nodes["label"] = df_nodes["label"].apply(json.loads)
+
+    # INFO: odd/tasks/address-kind.md T6 S11 - stats come from the current
+    # t_nodes_classification kinds (one node, one kind, S9), never from t_stats' accumulated
+    # stat_wal/stat_con (L9: summed every download, double-counting a re-tagged address).
+    # unknown counts as neither. Computed before the tag filter below mutates df_nodes["tag"].
+    stat_wal = int(df_nodes["tag"].apply(lambda tags: "wallet" in tags).sum())
+    stat_con = int(df_nodes["tag"].apply(lambda tags: "contract" in tags).sum())
+
     # NOTE: Filter nodes by tag
     if filters.get("tags", "") != "":
         # central_node = df_nodes[df_nodes["tag"].apply(lambda tags: "central" in tags)]
@@ -3984,6 +4014,10 @@ def get_nodes_links_bd(conn, address_central, params=[]):
         stat = {column: 0 for column in df_stats.columns}
     else:
         stat = json.loads(df_stats.to_json(orient="records"))[0]
+    # INFO: S11 - stat_wal/stat_con come from the current graph, not the accumulated t_stats
+    # columns (other counters, e.g. stat_trx, are left untouched).
+    stat["stat_wal"] = stat_wal
+    stat["stat_con"] = stat_con
 
     toc = time.perf_counter()
     logger.info(f"Time to get nodes and links {toc - tic:0.4f} seconds")
