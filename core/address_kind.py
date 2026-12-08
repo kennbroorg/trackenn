@@ -146,6 +146,7 @@ def sync_tag_and_classification(connection, blockchain, address, kind):
     generalizing its former _persist_verified), so there is one place that keeps t_tags
     and t_nodes_classification in sync with a classified kind.
     """
+    address = address.lower()  # INFO: every lookup below compares lower(address)
     placeholders = ",".join("?" for _ in GRAPH_KINDS)
     connection.execute(
         f"DELETE FROM t_tags WHERE blockChain = ? AND lower(address) = ? AND tag IN ({placeholders}) "
@@ -212,6 +213,26 @@ def _persist_kinds(connection, blockchain, entries):
     return final_kinds
 
 
+def _keep_central_kind(connection, blockchain, entries):
+    """S13: the central address is the one the user loaded; the download path already decided
+    its kind with getcontractcreation and stored it in t_tags. When stored data gives no local
+    evidence (it only received funds), keep that kind (wallet when none is stored) instead of
+    turning it "unknown". Local contract/wallet evidence still wins."""
+    rows = _select(
+        connection,
+        "SELECT lower(address) FROM t_tags WHERE blockChain = ? AND tag = 'central'", (blockchain,))
+    for (central,) in rows:
+        entry = entries.get(central)
+        if entry is None or entry["kind"] != "unknown":
+            continue
+        stored = {tag for (tag,) in _select(
+            connection,
+            "SELECT tag FROM t_tags WHERE blockChain = ? AND lower(address) = ? AND tag IN ('wallet', 'contract')",
+            (blockchain, central))}
+        entry["kind"] = "contract" if "contract" in stored else "wallet"
+        entry["evidence"].append("central_download")
+
+
 def classify_addresses(conn, addresses, blockchain="eth"):
     """Classify `addresses` (any case) from stored data only, persisting the result (S4).
 
@@ -224,6 +245,7 @@ def classify_addresses(conn, addresses, blockchain="eth"):
         return {"decisions": []}
 
     entries = _collect(conn, addresses, blockchain)
+    _keep_central_kind(conn, blockchain, entries)
 
     found_decisions = []
     for address, entry in _conflicts(entries):
